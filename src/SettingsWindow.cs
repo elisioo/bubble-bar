@@ -262,28 +262,39 @@ namespace BubbleBar
             p.Children.Add(new Border { Height = 12 });
             p.Children.Add(Toggle("24-hour clock", null, C.clock24h, v => C.clock24h = v));
             p.Children.Add(Toggle("Hide the Windows taskbar", "Off shows both, with the bubble bar on top", C.hideWindowsTaskbar, v => C.hideWindowsTaskbar = v));
-            p.Children.Add(BatteryToggle());
+            p.Children.Add(MotionChoice());
             p.Children.Add(Toggle("Start with Windows", null, C.startWithWindows, v => C.startWithWindows = v));
             return p;
         }
 
-        /// <summary>Off by default. Its second line turns into a warning while it is on.</summary>
-        UIElement BatteryToggle()
+        /// <summary>When music may move the bar. The line below the name explains the choice, and warns when it costs battery.</summary>
+        UIElement MotionChoice()
         {
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var note = Label("", 11.5, muted);
-            words.Children.Add(Label("Move with music on battery", 13.5, text));
+            words.Children.Add(Label("Move with music", 13.5, text));
             words.Children.Add(note);
-            var c = new CheckBox { Content = words, IsChecked = !C.saveBattery, MinHeight = 48 };
             Action say = () =>
             {
-                bool on = c.IsChecked == true;
-                note.Text = on ? "Warning: this uses more battery while music plays" : "Off saves battery. It still moves when plugged in";
-                note.Foreground = on ? Theme.Solid(Color.FromRgb(0xFF, 0xC0, 0x5C)) : muted;
+                bool always = C.moveWithMusic == "always";
+                note.Text = always ? "Warning: uses more battery" : C.moveWithMusic == "never" ? "Stays still, still shows the song" : "Stays still on battery to save power";
+                note.Foreground = always ? Theme.Solid(Color.FromRgb(0xFF, 0xC0, 0x5C)) : muted;
             };
+            var choices = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var k in new[] { new[] { "always", "Always" }, new[] { "charging", "When charging" }, new[] { "never", "Never" } })
+            {
+                var value = k[0];
+                var b = new RadioButton { Content = k[1], GroupName = "motion", Tag = value, FontSize = 12, Padding = new Thickness(11, 4, 11, 6),
+                                          IsChecked = value == "charging" ? C.moveWithMusic != "always" && C.moveWithMusic != "never" : C.moveWithMusic == value };
+                b.Click += (s, e) => { C.moveWithMusic = value; say(); Changed(); };
+                choices.Children.Add(b);
+            }
             say();
-            c.Click += (s, e) => { C.saveBattery = c.IsChecked != true; say(); Changed(); };
-            return c;
+            var strip = new Border { Child = choices, Background = card, CornerRadius = new CornerRadius(17), Padding = new Thickness(3), VerticalAlignment = VerticalAlignment.Center };
+            var g = new DockPanel { MinHeight = 48 };
+            DockPanel.SetDock(strip, System.Windows.Controls.Dock.Right);
+            g.Children.Add(strip); g.Children.Add(words);
+            return g;
         }
 
         UIElement Toggle(string name, string about, bool on, Action<bool> set)
@@ -468,9 +479,9 @@ namespace BubbleBar
     <Setter Property='HorizontalContentAlignment' Value='Stretch'/><Setter Property='Padding' Value='6,7'/><Setter Property='Margin' Value='0,0,8,0'/></Style>
 
   <Style TargetType='RadioButton'>
-    <Setter Property='Foreground' Value='#A9B8B3'/><Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/>
+    <Setter Property='Foreground' Value='#A9B8B3'/><Setter Property='Padding' Value='20,5,20,7'/><Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/>
     <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='RadioButton'>
-      <Border x:Name='B' Background='Transparent' CornerRadius='14' Padding='20,5,20,7'><ContentPresenter/></Border>
+      <Border x:Name='B' Background='Transparent' CornerRadius='14' Padding='{TemplateBinding Padding}'><ContentPresenter/></Border>
       <ControlTemplate.Triggers>
         <Trigger Property='IsMouseOver' Value='True'><Setter Property='Foreground' Value='#F1F6F4'/></Trigger>
         <Trigger Property='IsChecked' Value='True'><Setter TargetName='B' Property='Background' Value='#24FFFFFF'/><Setter Property='Foreground' Value='#F1F6F4'/></Trigger>

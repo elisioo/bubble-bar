@@ -33,7 +33,7 @@
 - **A verse every day.** Large text floats in the middle of your screen until you click **Amen**.
 - **Everything at a glance.** Clock, battery, Wi-Fi, volume, network speed, memory, and whether your mic or camera is in use.
 - **Music controls.** The current song appears while it plays. Hover over it to pause or skip.
-- **Easy on the battery.** When you unplug, music stops moving the bar, unless you choose to keep it. When the screen is off or the PC is locked, the bar rests completely.
+- **Easy on the battery.** When you unplug, music stops moving the bar, and you can choose when it moves. When the screen is off or the PC is locked, the bar rests completely.
 - **Safe to try.** Your Windows taskbar is only hidden. It comes back when you quit Bubble Bar, even if Bubble Bar crashes.
 
 ## Three designs
@@ -135,7 +135,11 @@ Right-click the bar and choose **Quit bubble bar**. To see both at once, choose 
 
 At rest, it used about 1% of one processor core on the laptop it was made on. Droplets and Waterline use more while they move, especially with music playing.
 
-On battery, the bar stays still while music plays, which brought Droplets down from about 45% of one core to about 1%. To keep it moving, open the settings, then **Bubbles**, and turn on **Move with music on battery**. This uses more battery.
+On battery, the bar stays still while music plays, which brought Droplets down from about 45% of one core to about 1%. To change this, open the settings, then **Bubbles**, then **Move with music**:
+
+- **Always:** moves on battery too, which uses more battery.
+- **When charging:** moves only while plugged in. This is how it starts.
+- **Never:** stays still, but still shows the song and its controls.
 </details>
 
 <details>

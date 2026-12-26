@@ -142,8 +142,8 @@ namespace BubbleBar
         /// <summary>Slows down on battery, and stops completely while nobody can see the bar.</summary>
         void UpdatePace()
         {
-            bool unseen = screenOff || locked, saving = cfg.saveBattery && OnBattery();
-            calm = saving || unseen || fullscreen;
+            bool unseen = screenOff || locked, saving = cfg.moveWithMusic != "always" && OnBattery();
+            calm = saving || unseen || fullscreen || cfg.moveWithMusic == "never";
             if (mediaBubble != null) mediaBubble.Calm = calm;
             var pace = TimeSpan.FromSeconds(saving ? 2 : 1);
             if (tick == null || hwnd == IntPtr.Zero || restored) return;
@@ -392,9 +392,10 @@ namespace BubbleBar
 
         async void OpenTray(FrameworkElement arrow)
         {
-            if (TrayPopup.IsOpen) { Native.SetForegroundWindow(hwnd); GiveFocusBack(); return; }   // second click closes it
+            TrayPopup.Bar = hwnd;
+            if (TrayPopup.IsOpen) { await System.Threading.Tasks.Task.Run(() => TrayPopup.Close()); return; }   // second click closes it
             var p = arrow.PointToScreen(new Point(arrow.ActualWidth / 2, 0));
-            await TrayPopup.Open((int)p.X, (int)p.Y - 12, Native.GetSystemMetrics(0), cfg.hideWindowsTaskbar);
+            await TrayPopup.Open((int)p.X, (int)p.Y - 12, Native.GetSystemMetrics(0), cfg.hideWindowsTaskbar, active);
         }
 
         SettingsWindow settings;

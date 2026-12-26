@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -73,6 +74,17 @@ namespace BubbleBar
 
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         /// <summary>Taps the Windows key, optionally with another key (e.g. Win+A).</summary>
+        [StructLayout(LayoutKind.Sequential)] public struct SCREENPOINT { public int X, Y; }
+        [DllImport("user32.dll")] public static extern bool GetCursorPos(out SCREENPOINT p);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(SCREENPOINT p);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint kind);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        /// <summary>True when a mouse button is down, or was pressed since the last time this was asked.</summary>
+        public static bool MousePressed() { return new[] { 1, 2, 4 }.Count(k => (GetAsyncKeyState(k) & 0x8001) != 0) > 0; }
+        public static void Escape() { keybd_event(27, 0, 0, UIntPtr.Zero); keybd_event(27, 0, 2, UIntPtr.Zero); }
+        /// <summary>Windows only lets the program with the latest input change the focus, so an unused key is released first.</summary>
+        public static bool Focus(IntPtr h) { keybd_event(0xE8, 0, 2, UIntPtr.Zero); return SetForegroundWindow(h); }
+
         public static void WinKey(char? other = null)
         {
             const byte LWIN = 0x5B; const uint EXT = 1, UP = 2;

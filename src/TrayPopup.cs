@@ -25,15 +25,83 @@ namespace BubbleBar
         static bool Cloaked(IntPtr h) { int c; return Native.DwmGetWindowAttribute(h, 14, out c, 4) == 0 && c != 0; }
         static int turn;     // a newer popup ends the watch over an older one
 
-        /// <summary>Position is in screen pixels: the popup is centered on x and sits just above y.</summary>
-        public static async Task Open(int x, int y, int screenWidth, bool hideTaskbarAfter)
+        /// <summary>Position is in screen pixels: the popup is centered on x and sits just above y. The app gets the keyboard back afterwards.</summary>
+        public static async Task Open(int x, int y, int screenWidth, bool hideTaskbarAfter, IntPtr app)
         {
             if (Busy) return;
             Busy = true;
+            if (app != IntPtr.Zero && app != Popup && app != Native.FindWindow("Shell_TrayWnd", null)) back = app;
             try { await Task.Run(() => OpenNow(x, y, screenWidth, hideTaskbarAfter)); }
             finally { Busy = false; }
             int mine = ++turn;
-            var _ = Task.Run(() => { while (mine == turn && IsOpen) { Place(x, y, screenWidth); Thread.Sleep(60); } });
+            var _ = Task.Run(() => Watch(mine, x, y, screenWidth));
+        }
+
+        /// <summary>
+        /// Keeps the popup in place, and closes it when the user clicks somewhere else. Windows does that itself,
+        /// but only if the popup had the focus, and it doesn't always get it. Without this it could stay open for good.
+        /// </summary>
+        static void Watch(int mine, int x, int y, int screenWidth)
+        {
+            Native.MousePressed();                       // forget the click that opened it
+            while (mine == turn && IsOpen)
+            {
+                Place(x, y, screenWidth);
+                if (Native.MousePressed() && ClickedElsewhere())
+                {
+                    Thread.Sleep(300);                   // the usual way first
+                    if (mine == turn && IsOpen) { Close(); return; }
+                }
+                Thread.Sleep(60);
+            }
+            if (mine == turn) GiveBack();
+        }
+
+        /// <summary>False for the popup itself, for the menus its icons open, and for the Windows taskbar, which looks after its own popup.</summary>
+        static bool ClickedElsewhere()
+        {
+            Native.SCREENPOINT p;
+            if (!Native.GetCursorPos(out p)) return false;
+            var h = Native.GetAncestor(Native.WindowFromPoint(p), 2);
+            if (h == IntPtr.Zero || h == Popup) return false;
+            var name = new System.Text.StringBuilder(64);
+            Native.GetClassName(h, name, name.Capacity);
+            var cls = name.ToString();
+            if (cls == "Progman" || cls == "WorkerW" || h == Bar) return true;
+            if (cls == "#32768" || cls == "Shell_TrayWnd") return false;
+            return (Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() & 0x80) == 0;      // 0x80: a tool window, such as an icon's own menu
+        }
+
+        /// <summary>The bubble bar's own window.</summary>
+        public static IntPtr Bar;
+        static IntPtr back;          // the app the user was in
+        static readonly object closing = new object();
+
+        /// <summary>Closes the popup. Esc only works while it has the focus, so it gets that first.</summary>
+        public static void Close()
+        {
+            lock (closing)
+            {
+                var before = Native.GetForegroundWindow();
+                for (int i = 0; i < 3 && IsOpen; i++)
+                {
+                    var popup = Popup;
+                    Native.Focus(popup);
+                    if (WaitFor(() => Native.GetForegroundWindow() == popup, 300)) Native.Escape();
+                    WaitFor(() => !IsOpen, 400);
+                }
+                bool own = before == IntPtr.Zero || before == Bar || !Native.IsWindowVisible(before) || before == Popup;
+                if (!own) Native.Focus(before); else GiveBack();
+            }
+        }
+
+        /// <summary>When the popup closes, Windows leaves the keyboard on its hidden taskbar. The app the user was in gets it back.</summary>
+        static void GiveBack()
+        {
+            var app = back;
+            var now = Native.GetForegroundWindow();
+            bool lost = now == IntPtr.Zero || now == Bar || now == Native.FindWindow("Shell_TrayWnd", null) && !Native.IsWindowVisible(now) || now == Popup && !IsOpen;
+            if (lost && app != IntPtr.Zero && Native.IsWindowVisible(app) && !Native.IsIconic(app)) Native.Focus(app);
         }
 
         /// <summary>Puts the popup above our arrow. Windows can move it back to its own corner, or resize it as icons arrive. True when it was already right.</summary>
@@ -73,6 +141,8 @@ namespace BubbleBar
                 if (!WaitFor(() => { Place(x, y, screenWidth); return IsOpen; }, 5000)) return;
                 var still = Stopwatch.StartNew();                 // wait until it has stayed in place for a moment
                 WaitFor(() => { if (!Place(x, y, screenWidth)) still.Restart(); return !IsOpen || still.ElapsedMilliseconds > 150; }, 1500);
+                var shown = Popup;
+                if (IsOpen && Native.GetForegroundWindow() != shown) { Native.Focus(shown); WaitFor(() => Native.GetForegroundWindow() == shown, 300); }
             }
             catch (ElementNotAvailableException) { }   // Explorer redrew the taskbar midway; the next click works
             finally
