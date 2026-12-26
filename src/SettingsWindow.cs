@@ -262,8 +262,28 @@ namespace BubbleBar
             p.Children.Add(new Border { Height = 12 });
             p.Children.Add(Toggle("24-hour clock", null, C.clock24h, v => C.clock24h = v));
             p.Children.Add(Toggle("Hide the Windows taskbar", "Off shows both, with the bubble bar on top", C.hideWindowsTaskbar, v => C.hideWindowsTaskbar = v));
+            p.Children.Add(BatteryToggle());
             p.Children.Add(Toggle("Start with Windows", null, C.startWithWindows, v => C.startWithWindows = v));
             return p;
+        }
+
+        /// <summary>Off by default. Its second line turns into a warning while it is on.</summary>
+        UIElement BatteryToggle()
+        {
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var note = Label("", 11.5, muted);
+            words.Children.Add(Label("Move with music on battery", 13.5, text));
+            words.Children.Add(note);
+            var c = new CheckBox { Content = words, IsChecked = !C.saveBattery, MinHeight = 48 };
+            Action say = () =>
+            {
+                bool on = c.IsChecked == true;
+                note.Text = on ? "Warning: this uses more battery while music plays" : "Off saves battery. It still moves when plugged in";
+                note.Foreground = on ? Theme.Solid(Color.FromRgb(0xFF, 0xC0, 0x5C)) : muted;
+            };
+            say();
+            c.Click += (s, e) => { C.saveBattery = c.IsChecked != true; say(); Changed(); };
+            return c;
         }
 
         UIElement Toggle(string name, string about, bool on, Action<bool> set)

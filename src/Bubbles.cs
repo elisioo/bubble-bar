@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -111,11 +112,13 @@ namespace BubbleBar
         double loudest;
         readonly Random rnd = new Random();
         readonly DispatcherTimer eq;
+        readonly bool alone;       // nothing else is moving with the music, so the bars need their own timer
+        bool calm;
         static readonly double[] shape = { 0.6, 0.9, 1.0, 0.8, 0.55 };
 
-        public MediaBubble(Theme theme, Media m, Audio a, Action openPlayer)
+        public MediaBubble(Theme theme, Media m, Audio a, Action openPlayer, bool ownTimer)
         {
-            t = theme; media = m; audio = a;
+            t = theme; media = m; audio = a; alone = ownTimer;
             noCover = t.Glyph("\uE8D6", 14, t.Muted);
             noCover.HorizontalAlignment = HorizontalAlignment.Center;
             cover = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(9), Child = noCover, Background = t.Hover, Margin = new Thickness(0, 0, 10, 0) };
@@ -149,7 +152,7 @@ namespace BubbleBar
             Root.MouseEnter += (s, e) => ShowControls(true);
             Root.MouseLeave += (s, e) => ShowControls(false);
 
-            eq = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(50) };
+            eq = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(66) };
             eq.Tick += (s, e) => Animate();
             media.Changed += Update;
             Update();
@@ -184,7 +187,24 @@ namespace BubbleBar
             playGlyph.Text = media.Playing ? "\uE769" : "\uE768";
             if (media.Art == null) { cover.Background = t.Hover; noCover.Visibility = Visibility.Visible; }
             else { cover.Background = new ImageBrush(media.Art) { Stretch = Stretch.UniformToFill }; noCover.Visibility = Visibility.Hidden; }
-            if (media.Available && media.Playing) eq.Start();
+            Pace();
+        }
+
+        /// <summary>Keeps the small music bars still, to save power.</summary>
+        public bool Calm { set { if (calm == value) return; calm = value; Pace(); } }
+
+        /// <summary>One step of the music bars, called by the water while it moves.</summary>
+        public void Beat() { if (!alone && !calm) Animate(); }
+
+        void Pace()
+        {
+            if (calm)
+            {
+                eq.Stop();
+                for (int i = 0; i < bars.Length; i++) { level[i] = 0; ((ScaleTransform)bars[i].RenderTransform).ScaleY = media.Playing ? shape[i] * 0.7 : 0.2; }
+            }
+            else if (alone && media.Playing || !media.Playing && level.Max() > 0.02) eq.Start();   // when paused it lets the bars sink, then stops
+            else if (!alone) eq.Stop();
         }
 
         void Animate()

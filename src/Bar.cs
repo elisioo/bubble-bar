@@ -84,7 +84,7 @@ namespace BubbleBar
             Resources = t.MenuStyles();
             var row = new StackPanel { Orientation = Orientation.Horizontal, Height = 60 };
             if (cfg.showStatus) row.Children.Add((status = new StatusBubble(t, cfg, audio, OpenTray)).Root);
-            if (cfg.showMedia) row.Children.Add((mediaBubble = new MediaBubble(t, media, audio, () => dock.ActivateBySource(media.SourceId))).Root);
+            if (cfg.showMedia) row.Children.Add((mediaBubble = new MediaBubble(t, media, audio, () => dock.ActivateBySource(media.SourceId), cfg.design == "classic")).Root);
             row.Children.Add((dock = new Dock(t, cfg, this, lastSample == null)).Root);
             if (cfg.showNetwork) row.Children.Add((network = new NetworkBubble(t)).Root);
             if (cfg.showMemory) row.Children.Add((memory = new MemoryBubble(t)).Root);
@@ -105,6 +105,7 @@ namespace BubbleBar
             if (water != null && water.Front != null) all.Children.Add(water.Front);
             Content = all;
             if (lastSample != null) ApplySample();
+            UpdatePace();
         }
 
         IEnumerable<Blob> Blobs()
@@ -118,12 +119,46 @@ namespace BubbleBar
         /// <summary>How strongly the music moves the bar. Compared with the recent loudest moment, so quiet songs count too.</summary>
         double Sound()
         {
-            if (!cfg.showMedia || !media.Playing) return 0;
+            if (!cfg.showMedia || !media.Playing || calm) return 0;
+            if (mediaBubble != null) mediaBubble.Beat();   // the small bars move in the same frame as the water, so the screen is drawn once, not twice
             double raw = audio.Peak;
             loudest = Math.Max(0.01, Math.Max(raw, loudest * 0.995));
             return Math.Max(0.02, raw / loudest);
         }
         double loudest;
+
+        // ---- saving power ----------------------------------------------------------
+
+        bool calm;                      // music does not move the bar
+        bool screenOff, locked;
+        IntPtr screenNotice;
+
+        static bool OnBattery()
+        {
+            Native.SYSTEM_POWER_STATUS p;
+            return Native.GetSystemPowerStatus(out p) && (p.ACLineStatus == 0 || p.SystemStatusFlag == 1);   // 1 = Windows' own energy saver is on
+        }
+
+        /// <summary>Slows down on battery, and stops completely while nobody can see the bar.</summary>
+        void UpdatePace()
+        {
+            bool unseen = screenOff || locked, saving = cfg.saveBattery && OnBattery();
+            calm = saving || unseen || fullscreen;
+            if (mediaBubble != null) mediaBubble.Calm = calm;
+            var pace = TimeSpan.FromSeconds(saving ? 2 : 1);
+            if (tick == null || hwnd == IntPtr.Zero || restored) return;
+            if (tick.Interval != pace) tick.Interval = pace;
+            if (unseen) tick.Stop();
+            else if (!tick.IsEnabled) { tick.Start(); OnTick(); }
+        }
+
+        void OnPowerMessage(int msg, int what, IntPtr data)
+        {
+            if (msg == Native.WM_WTSSESSION_CHANGE) { if (what == 7) locked = true; else if (what == 8) locked = false; else return; }
+            else if (what == 0x8013) screenOff = ((Native.POWERBROADCAST_SETTING)Marshal.PtrToStructure(data, typeof(Native.POWERBROADCAST_SETTING))).Data == 0;
+            else if (what != 0x0A && what != 0x12) return;      // plugged in or unplugged, or back from sleep
+            UpdatePace();
+        }
 
         static string ReadConfigText() { try { return File.ReadAllText(BubbleBar.Config.FilePath); } catch (IOException) { return null; } }
 
@@ -182,11 +217,15 @@ namespace BubbleBar
             RefreshWindows();
             OnTick();
             tick.Start();
+            var screen = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47");      // screen on, dimmed or off
+            screenNotice = Native.RegisterPowerSettingNotification(hwnd, ref screen, 0);
+            Native.WTSRegisterSessionNotification(hwnd, 0);
         }
 
         IntPtr WndProc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
             if (msg == (int)taskbarCreated) { appbar = false; ApplyTaskbar(); }                 // Explorer restarted
+            else if (msg == Native.WM_POWERBROADCAST || msg == Native.WM_WTSSESSION_CHANGE) OnPowerMessage(msg, w.ToInt32(), l);
             else if (msg == Native.WM_DISPLAYCHANGE) Dispatcher.BeginInvoke(new Action(() => { Place(); ReserveSpace(); }), DispatcherPriority.Background);
             else if (msg == (int)appbarMsg && w.ToInt32() == Native.ABN_POSCHANGED) ReserveSpace();
             return IntPtr.Zero;
@@ -236,6 +275,8 @@ namespace BubbleBar
         {
             foreach (var h in hooks) Native.UnhookWinEvent(h);
             tick.Stop();
+            if (screenNotice != IntPtr.Zero) Native.UnregisterPowerSettingNotification(screenNotice);
+            Native.WTSUnRegisterSessionNotification(hwnd);
             CloseVerse();
             watcher.Dispose();
             RestoreTaskbar();
@@ -247,9 +288,10 @@ namespace BubbleBar
         void OnTick()
         {
             ticks++;
+            UpdatePace();
             if (ticks % 5 == 0) audio.Reconnect();
             if (status != null) { status.UpdateClock(); status.UpdateVolume(); }
-            if (cfg.showMedia) { var _ = media.Poll(); if (media.Playing && water != null) water.Wake(); }
+            if (cfg.showMedia) { var _ = media.Poll(); if (media.Playing && !calm && water != null) water.Wake(); }
             UpdateVerse(false);
             RefreshWindows();
             // Explorer sometimes shows its taskbar again by itself.
@@ -287,6 +329,7 @@ namespace BubbleBar
                 fullscreen = full;
                 Visibility = full ? Visibility.Hidden : Visibility.Visible;
                 if (verse != null) verse.Visibility = Visibility;
+                UpdatePace();
             }
             if (!full) Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }

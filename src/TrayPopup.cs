@@ -19,7 +19,11 @@ namespace BubbleBar
         public static volatile bool Busy;
 
         static IntPtr Popup { get { return Native.FindWindow("TopLevelWindowForOverflowXamlIsland", null); } }
-        public static bool IsOpen { get { var h = Popup; return h != IntPtr.Zero && Native.IsWindowVisible(h); } }
+        public static bool IsOpen { get { var h = Popup; return h != IntPtr.Zero && Native.IsWindowVisible(h) && !Cloaked(h); } }
+
+        /// <summary>A popup Windows is still building already counts as visible, but is kept off the screen ("cloaked").</summary>
+        static bool Cloaked(IntPtr h) { int c; return Native.DwmGetWindowAttribute(h, 14, out c, 4) == 0 && c != 0; }
+        static int turn;     // a newer popup ends the watch over an older one
 
         /// <summary>Position is in screen pixels: the popup is centered on x and sits just above y.</summary>
         public static async Task Open(int x, int y, int screenWidth, bool hideTaskbarAfter)
@@ -28,6 +32,21 @@ namespace BubbleBar
             Busy = true;
             try { await Task.Run(() => OpenNow(x, y, screenWidth, hideTaskbarAfter)); }
             finally { Busy = false; }
+            int mine = ++turn;
+            var _ = Task.Run(() => { while (mine == turn && IsOpen) { Place(x, y, screenWidth); Thread.Sleep(60); } });
+        }
+
+        /// <summary>Puts the popup above our arrow. Windows can move it back to its own corner, or resize it as icons arrive. True when it was already right.</summary>
+        static bool Place(int x, int y, int screenWidth)
+        {
+            var popup = Popup;
+            Native.RECT r;
+            if (popup == IntPtr.Zero || !Native.GetWindowRect(popup, out r)) return false;
+            int w = r.Right - r.Left, h = r.Bottom - r.Top;
+            int left = Math.Max(8, Math.Min(screenWidth - w - 8, x - w / 2));
+            if (r.Left == left && r.Top == y - h) return true;
+            Native.SetWindowPos(popup, Native.HWND_TOPMOST, left, y - h, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            return false;
         }
 
         static void OpenNow(int x, int y, int screenWidth, bool hideAfter)
@@ -48,16 +67,12 @@ namespace BubbleBar
                 if (arrow == null) return;
                 object press;
                 if (!arrow.TryGetCurrentPattern(InvokePattern.Pattern, out press)) return;
-                ((InvokePattern)press).Invoke();
+                if (!IsOpen) ((InvokePattern)press).Invoke();     // pressing it while open would close it
 
-                if (!WaitFor(() => IsOpen, 1500)) return;
-                var popup = Popup;
-                Native.RECT r;
-                Native.GetWindowRect(popup, out r);
-                int w = r.Right - r.Left, h = r.Bottom - r.Top;
-                int left = Math.Max(8, Math.Min(screenWidth - w - 8, x - w / 2));
-                Native.SetWindowPos(popup, Native.HWND_TOPMOST, left, y - h, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-                Thread.Sleep(120);
+                // Right after sign-in Windows builds the popup from scratch, which can take a few seconds.
+                if (!WaitFor(() => { Place(x, y, screenWidth); return IsOpen; }, 5000)) return;
+                var still = Stopwatch.StartNew();                 // wait until it has stayed in place for a moment
+                WaitFor(() => { if (!Place(x, y, screenWidth)) still.Restart(); return !IsOpen || still.ElapsedMilliseconds > 150; }, 1500);
             }
             catch (ElementNotAvailableException) { }   // Explorer redrew the taskbar midway; the next click works
             finally

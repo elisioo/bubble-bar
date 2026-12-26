@@ -122,7 +122,7 @@ namespace BubbleBar
             double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.06, now - last);
             last = now; time += dt;
             // Music can go on for hours, so its gentle motion is drawn a little less often.
-            timer.Interval = TimeSpan.FromMilliseconds(music > 0.05 ? 55 : 40);
+            timer.Interval = TimeSpan.FromMilliseconds(music > 0.05 ? 66 : 40);
             double level = sound();
             music += (level - music) * (1 - Math.Exp(-dt * (level > music ? 9 : 3)));
             bool moving = Step(dt) | music > 0.01 | level > 0;

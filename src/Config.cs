@@ -30,6 +30,8 @@ namespace BubbleBar
         public bool clock24h { get; set; } = false;
         public bool hideWindowsTaskbar { get; set; } = true;
         public bool startWithWindows { get; set; } = false;
+        /// <summary>Calmer motion while the PC runs on its battery.</summary>
+        public bool saveBattery { get; set; } = true;
         public bool showTray { get; set; } = true;
         public bool showStatus { get; set; } = true;
         public bool showMedia { get; set; } = true;
