@@ -13,7 +13,7 @@ $csc = Get-ChildItem 'C:\Program Files\dotnet\sdk\*\Roslyn\bincore\csc.dll' | So
 if (-not $csc) { throw 'The .NET SDK was not found.' }
 
 $fw   = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
-$refs = 'mscorlib','System','System.Core','System.Xaml','System.Web.Extensions','System.Runtime','System.Threading.Tasks',
+$refs = 'mscorlib','System','System.Core','System.Security','System.Xaml','System.Web.Extensions','System.Runtime','System.Threading.Tasks',
         'System.Runtime.InteropServices.WindowsRuntime','System.Drawing','System.Windows.Forms','Microsoft.CSharp' | ForEach-Object { "/r:$fw\$_.dll" }
 $refs += 'WindowsBase','PresentationCore','PresentationFramework','UIAutomationClient','UIAutomationTypes' | ForEach-Object { "/r:$fw\WPF\$_.dll" }
 $refs += 'Windows.Foundation','Windows.Media','Windows.Storage' | ForEach-Object { "/r:C:\Windows\System32\WinMetadata\$_.winmd" }

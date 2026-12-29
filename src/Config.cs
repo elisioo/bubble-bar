@@ -39,6 +39,16 @@ namespace BubbleBar
         public bool showMemory { get; set; } = true;
         /// <summary>Today's board. The notes themselves are in notes.json.</summary>
         public bool showNotes { get; set; } = true;
+        /// <summary>What a reminder sounds like: pop, bell or off.</summary>
+        public string reminderSound { get; set; } = "pop";
+        /// <summary>Lets the board ask an online AI for help.</summary>
+        public bool aiHelp { get; set; } = false;
+        /// <summary>Which one: claude, codex or antigravity (apps on this PC, with their own sign-in), or groq (with a key, kept encrypted in groq.key).</summary>
+        public string aiService { get; set; } = "claude";
+        /// <summary>The model to ask at Groq. The apps choose their own.</summary>
+        public string aiModel { get; set; } = "openai/gpt-oss-120b";
+        /// <summary>What the user wrote about their work, sent along with a question so the answer fits better.</summary>
+        public string aiAbout { get; set; } = "";
         public bool showVerse { get; set; } = true;
         /// <summary>The day the verse card was last closed; it stays away until the date changes.</summary>
         public string verseClosed { get; set; } = "";

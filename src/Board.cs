@@ -35,8 +35,15 @@ namespace BubbleBar
         readonly DispatcherTimer messageOver = new DispatcherTimer { Interval = TimeSpan.FromSeconds(7) };
         Theme t;
         Canvas area;
-        TextBlock score, empty;
+        TextBlock title, date, score, empty;
         StackPanel message;
+        ToggleButton laterButton;
+        Button whenButton;
+        bool viewLater;             // showing the notes planned for later days instead of today's
+        Grid usual;                 // the row above the text box: tags and Later
+        DockPanel ai;               // takes that row's place while Groq is asked, and shows the answer
+        System.Threading.CancellationTokenSource asking;
+        bool plain;                 // the user said the day or time being typed is just words
         TextBox input;
         Kind tag = Kind.All[0], picked = Kind.All[0];      // for the next note: a click stays picked, a typed #word is for one note only
         readonly Dictionary<Kind, RadioButton> chipOf = new Dictionary<Kind, RadioButton>();
@@ -71,7 +78,8 @@ namespace BubbleBar
                 ((UIElement)Content).BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
                 input.Focus(); input.CaretIndex = input.Text.Length;
             };
-            Closing += (s, e) => { closing = true; messageOver.Stop(); EndEdit(); };
+            Closing += (s, e) => { closing = true; messageOver.Stop(); StopAsking(); EndEdit(); };
+            Activated += (s, e) => notes.Seen();
             Deactivated += (s, e) => { EndEdit(); if (!closing && !notes.KeepOpen) Close(); };
             KeyDown += (s, e) => { if (e.Key == Key.Escape) Close(); };
             Restyle(theme);
@@ -130,10 +138,7 @@ namespace BubbleBar
         {
             EndEdit();
             t = theme;
-            Resources = t.MenuStyles();
-            Resources["Ink"] = t.Text; Resources["Muted"] = t.Muted; Resources["Hover"] = t.Hover; Resources["Accent"] = t.Accent;
-            Resources["OnAccent"] = 0.299 * t.AccentColor.R + 0.587 * t.AccentColor.G + 0.114 * t.AccentColor.B > 140 ? ink : Theme.Solid(Colors.White);
-            Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(Styles));
+            Resources = Look(t);
 
             var all = new StackPanel { Width = Wide };
             all.Children.Add(Header());
@@ -145,6 +150,19 @@ namespace BubbleBar
             DrawNotes();
         }
 
+        /// <summary>The buttons and text boxes in the bar's colors. The reminders use them too.</summary>
+        public static ResourceDictionary Look(Theme t)
+        {
+            var r = t.MenuStyles();
+            r["Ink"] = t.Text; r["Muted"] = t.Muted; r["Hover"] = t.Hover; r["Accent"] = t.Accent;
+            r["OnAccent"] = 0.299 * t.AccentColor.R + 0.587 * t.AccentColor.G + 0.114 * t.AccentColor.B > 140 ? ink : Theme.Solid(Colors.White);
+            r.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(Styles));
+            return r;
+        }
+
+        /// <summary>Shows changes made to the notes from outside the board.</summary>
+        public void Redraw() { EndEdit(); DrawNotes(); }
+
         UIElement Header()
         {
             // Reaches the board's own edges, so the whole top strip can be grabbed.
@@ -153,8 +171,8 @@ namespace BubbleBar
             g.MouseLeftButtonDown += (s, e) => { if (e.ClickCount == 2) { e.Handled = true; GoHome(); } };
             var left = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Pad, Pad, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, Background = Brushes.Transparent,
                                         ToolTip = "Drag to move the board. Double-click to put it back above the bar" };
-            var title = t.Label(21, t.Text, true); title.Text = "Today"; title.Margin = new Thickness(2, 0, 12, 2);
-            var date = t.Label(13, t.Muted); date.Text = DateTime.Now.ToString("dddd, d MMMM"); date.Margin = new Thickness(0, 4, 16, 0);
+            title = t.Label(21, t.Text, true); title.Margin = new Thickness(2, 0, 12, 2);
+            date = t.Label(13, t.Muted); date.Margin = new Thickness(0, 4, 16, 0);
             message = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
             left.Children.Add(title); left.Children.Add(date); left.Children.Add(message);
             g.Children.Add(left);
@@ -162,6 +180,10 @@ namespace BubbleBar
             var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, Pad, Pad, 0), Cursor = Cursors.Arrow };
             score = t.Label(13, t.Text, true); score.Margin = new Thickness(0, 0, 12, 0);
             right.Children.Add(score);
+            var standup = new Button { Style = (Style)FindResource("Soft"), Content = "Copy standup", ToolTip = "Copies what you shipped and what's next, ready to paste", Margin = new Thickness(0, 0, 6, 0) };
+            standup.Click += (s, e) => CopyStandup();
+            right.Children.Add(standup);
+            if (Ai.Ready) right.Children.Add(IconButton("\uEA80", "Ask AI what to do first", PlanDay));
             right.Children.Add(IconButton("\uF0E2", "Tidy up the notes", TidyUp));
             var keep = new ToggleButton { Style = (Style)FindResource("Keep"), Content = "\uE718", IsChecked = notes.KeepOpen, ToolTip = "Keep the board open while you work" };
             AutomationProperties.SetName(keep, "Keep the board open");
@@ -188,7 +210,6 @@ namespace BubbleBar
             var g = new Grid { Height = areaHeight };
             g.Children.Add(new Rectangle { Fill = dots, Margin = new Thickness(-Pad, -6, -Pad, -6), IsHitTestVisible = false });
             empty = t.Label(15, t.Muted); empty.TextAlignment = TextAlignment.Center; empty.HorizontalAlignment = HorizontalAlignment.Center; empty.LineHeight = 24;
-            empty.Text = "The board is clear.\nWrite a task below and press Enter to pin it here.";
             g.Children.Add(empty);
             area = new Canvas();
             g.Children.Add(area);
@@ -212,7 +233,16 @@ namespace BubbleBar
                 chipOf[k] = r;
                 chips.Children.Add(r);
             }
-            box.Children.Add(chips);
+            // On the right: what was understood from the words being typed, or else the way to the notes for later days.
+            whenButton = new Button { Style = (Style)FindResource("When"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed, ToolTip = "Click to keep these as ordinary words" };
+            whenButton.Click += (s, e) => { plain = true; ShowWhen(); input.Focus(); };
+            laterButton = new ToggleButton { Style = (Style)FindResource("View"), IsChecked = viewLater, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
+            laterButton.Click += (s, e) => { EndEdit(); viewLater = laterButton.IsChecked == true; DrawNotes(); };
+            usual = new Grid(); usual.Children.Add(chips); usual.Children.Add(laterButton); usual.Children.Add(whenButton);
+            StopAsking();
+            ai = new DockPanel { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 0, 0, 10) };
+            var above = new Grid(); above.Children.Add(usual); above.Children.Add(ai);
+            box.Children.Add(above);
 
             var line = new DockPanel();
             var pin = new Button { Content = "Pin it", Style = (Style)FindResource("Main"), Margin = new Thickness(10, 0, 0, 0) };
@@ -221,7 +251,7 @@ namespace BubbleBar
             line.Children.Add(pin);
             input = new TextBox { Style = (Style)FindResource("Line"), MaxLength = 140, Text = draft };
             AutomationProperties.SetName(input, "New task");
-            var hint = t.Label(13.5, t.Muted); hint.Text = "What needs doing? For example: login redirect loops #bug";
+            var hint = t.Label(13.5, t.Muted); hint.Text = "What needs doing? For example: deploy to staging 3pm #ops";
             hint.Margin = new Thickness(15, 0, 0, 1); hint.IsHitTestVisible = false;
             hint.Visibility = draft == "" ? Visibility.Visible : Visibility.Hidden;
             input.TextChanged += (s, e) =>
@@ -230,20 +260,166 @@ namespace BubbleBar
                 hint.Visibility = draft == "" ? Visibility.Visible : Visibility.Hidden;
                 var typed = Kind.In(draft);
                 chipOf[typed ?? picked].IsChecked = true;
+                if (draft.Trim() == "") plain = false; else if (asking == null) HideAi();
+                ShowWhen();
             };
             input.KeyDown += (s, e) => { if (e.Key == Key.Enter) { AddNote(); e.Handled = true; } };
             var cell = new Grid(); cell.Children.Add(input); cell.Children.Add(hint);
             line.Children.Add(cell);
             box.Children.Add(line);
+            ShowWhen();
             return box;
         }
 
         void UpdateScore()
         {
-            int all = notes.All.Count, done = notes.DoneCount;
-            score.Text = all == 0 ? "" : done == all ? "All shipped" : done + " of " + all + " shipped";
+            int all = notes.BoardCount, done = notes.DoneCount, later = notes.All.Count - all;
+            title.Text = viewLater ? "Later" : "Today";
+            date.Text = viewLater ? "These come up on their day" : DateTime.Now.ToString("dddd, d MMMM");
+            score.Text = viewLater || all == 0 ? "" : done == all ? "All shipped" : done + " of " + all + " shipped";
             score.Foreground = all > 0 && done == all ? t.Accent : t.Text;
-            empty.Visibility = all == 0 ? Visibility.Visible : Visibility.Hidden;
+            empty.Text = viewLater ? "Nothing is planned for later.\nAdd a day to a task, like \u201Ccall the client tomorrow\u201D."
+                                   : "The board is clear.\nWrite a task below and press Enter to pin it here.";
+            empty.Visibility = (viewLater ? later : all) == 0 ? Visibility.Visible : Visibility.Hidden;
+            laterButton.Content = later == 0 ? "Later" : "Later  " + later;
+            laterButton.IsChecked = viewLater;
+        }
+
+        // ---- days and times -------------------------------------------------------------
+
+        When Typed(string text) { return plain ? null : When.Read(Kind.Strip(text), DateTime.Now); }
+
+        void ShowWhen()
+        {
+            var w = Typed(input.Text);
+            whenButton.Visibility = w == null ? Visibility.Collapsed : Visibility.Visible;
+            laterButton.Visibility = w == null ? Visibility.Visible : Visibility.Hidden;
+            if (w != null) whenButton.Content = w.Describe(DateTime.Now) + "  \u00D7";
+        }
+
+        /// <summary>Called every second or two while the bar is awake: keeps the times on the notes right.</summary>
+        public void Tick() { foreach (var el in shown.Values) ((Action)el.Tag)(); }
+
+        void CopyStandup()
+        {
+            EndEdit();
+            var text = notes.Standup();
+            if (text == null) { Say("Nothing to report yet.", t.Muted); return; }
+            try { Clipboard.SetDataObject(text, true); Say("Copied. Paste it anywhere.", t.Accent); }
+            catch (System.Runtime.InteropServices.ExternalException) { Say("The clipboard is busy. Try again.", t.Warm); }
+        }
+
+        // ---- help from an AI, when it is switched on ---------------------------------------
+
+        void HideAi() { ai.Visibility = Visibility.Collapsed; usual.Visibility = Visibility.Visible; }
+        void StopAsking() { if (asking != null) { asking.Cancel(); asking = null; } }
+
+        /// <summary>Shows a line in place of the tags. The words are cut off when they don't fit, the buttons never are.</summary>
+        void ShowAi(string text, Brush color, params KeyValuePair<string, Action>[] buttons)
+        {
+            ai.Children.Clear();
+            var right = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var b in buttons)
+            {
+                var act = b.Value;
+                var link = new Button { Content = b.Key, Style = (Style)FindResource("Link"), Margin = new Thickness(6, 0, 0, 0) };
+                link.Click += (s, e) => { HideAi(); act(); };
+                right.Children.Add(link);
+            }
+            var close = IconButton("\uE711", asking != null ? "Stop" : "Close this", () => { StopAsking(); HideAi(); });
+            close.Height = 24; close.FontSize = 11; right.Children.Add(close);
+            DockPanel.SetDock(right, System.Windows.Controls.Dock.Right);
+            ai.Children.Add(right);
+            var bulb = t.Glyph("\uEA80", 15, t.Accent); bulb.Margin = new Thickness(0, 0, 9, 0);
+            ai.Children.Add(bulb);
+            var words = t.Label(13.5, color); words.Text = text; words.ToolTip = text; words.TextTrimming = TextTrimming.CharacterEllipsis;
+            AutomationProperties.SetLiveSetting(words, AutomationLiveSetting.Polite);
+            ai.Children.Add(words);
+            ai.Height = Math.Max(24, usual.DesiredSize.Height - 10);     // exactly the tags' height, so the board keeps its size
+            usual.Visibility = Visibility.Hidden; ai.Visibility = Visibility.Visible;
+        }
+        static KeyValuePair<string, Action> Do(string name, Action act) { return new KeyValuePair<string, Action>(name, act); }
+
+        /// <summary>Asks, and hands over the answer unless the user stopped it or closed the board in the meantime.</summary>
+        async void AskAi<T>(string waiting, Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> ask, Action<T> use)
+        {
+            if (asking != null) return;
+            EndEdit(); ClearMessage();
+            var mine = asking = new System.Threading.CancellationTokenSource();
+            ShowAi(waiting, t.Muted);
+            try
+            {
+                var answer = await ask(mine.Token);
+                if (asking != mine) return;
+                asking = null;
+                EndEdit(); HideAi();
+                use(answer);
+            }
+            catch (AiError e)
+            {
+                if (asking != mine) return;
+                asking = null;
+                ShowAi(e.Message, t.Warm);
+            }
+        }
+
+        static string Short(string text) { return text.Length <= 48 ? text : text.Substring(0, 47).TrimEnd() + "\u2026"; }
+
+        /// <summary>Replaces a note with the steps it takes. The first one lands where the note was.</summary>
+        void BreakDown(Note n)
+        {
+            if (!Ai.Ready || n.Done) return;
+            var text = n.text;
+            AskAi("Breaking down \u201C" + Short(text) + "\u201D", stop => Ai.BreakDown(text, Kind.Of(n).Name, stop), steps =>
+            {
+                int at = notes.All.IndexOf(n);
+                if (at < 0 || n.Done || n.text != text) return;         // changed while the AI was thinking
+                bool wasNow = n.now;
+                var made = steps.Select(s => new Note { text = s.Text, tag = s.Tag, created = n.created, from = n.from, tilt = Crooked(), unplaced = true }).ToList();
+                made[0].x = n.x; made[0].y = n.y; made[0].unplaced = false; made[0].now = wasNow; made[0].spent = n.spent;
+                var last = made[made.Count - 1]; last.DueAt = n.DueAt; last.reminded = n.reminded;     // done by then means all of it
+                notes.All.RemoveAt(at); notes.All.InsertRange(at, made);
+                Save(); DrawNotes();
+                foreach (var m in made) if (shown.ContainsKey(m)) DropIn(shown[m]);
+                ShowAi("\u201C" + Short(text) + "\u201D is now " + made.Count + " steps.", t.Text, Do("Undo", () =>
+                {
+                    EndEdit();
+                    int back = notes.All.FindIndex(made.Contains);
+                    notes.All.RemoveAll(m => made.Contains(m) && !m.Done);
+                    n.now = wasNow && notes.Now == null;
+                    notes.All.Insert(back < 0 ? notes.All.Count : Math.Min(back, notes.All.Count), n);
+                    Save(); DrawNotes();
+                }));
+            });
+        }
+
+        /// <summary>Lines today's notes up in the order to do them, and suggests the first one.</summary>
+        void PlanDay()
+        {
+            EndEdit();
+            var open = notes.All.Where(n => !Notes.IsLater(n) && !n.Done).Take(40).ToList();
+            if (open.Count < 2) { Say("Pin at least two tasks first.", t.Muted); return; }
+            AskAi("Looking at your " + open.Count + " open tasks", stop => Ai.Plan(open, stop), plan =>
+            {
+                var order = plan.Order.Where(n => notes.All.Contains(n) && !n.Done && !Notes.IsLater(n)).ToList();
+                if (order.Count == 0) return;
+                if (viewLater) { viewLater = false; DrawNotes(); }
+                var pile = notes.All.ToList();
+                var before = shown.Keys.ToDictionary(n => n, n => new Point(n.x, n.y));
+                LineUp(order.Concat(shown.Keys.Where(n => !order.Contains(n)).OrderBy(n => n.Done)).ToList());
+                var first = order[0];
+                var buttons = new List<KeyValuePair<string, Action>>();
+                if (!first.now) buttons.Add(Do("Start it", () => { if (notes.All.Contains(first) && !first.now && !first.Done) Work(first); }));
+                buttons.Add(Do("Undo", () =>
+                {
+                    EndEdit();
+                    foreach (var b in before) { b.Key.x = b.Value.X; b.Key.y = b.Value.Y; }
+                    var back = pile.Where(notes.All.Contains).Concat(notes.All.Where(n => !pile.Contains(n))).ToList();
+                    notes.All.Clear(); notes.All.AddRange(back);
+                    Save(); DrawNotes();
+                }));
+                ShowAi((first.now ? "Keep going with \u201C" : "Start with \u201C") + Short(first.text) + "\u201D" + (plan.Why == "" ? "" : ": " + plan.Why), t.Text, buttons.ToArray());
+            });
         }
 
         // ---- short messages next to the date --------------------------------------------
@@ -266,8 +442,12 @@ namespace BubbleBar
         void Save()
         {
             notes.Save();
+            AfterSave();
+        }
+        void AfterSave()
+        {
             UpdateScore();
-            if (!notes.IsSaved) Say("Couldn't save. Is notes.json open somewhere else?", t.Warm);
+            if (!notes.IsSaved) Say("Couldn't save notes.json", t.Warm);
         }
 
         // ---- changing the notes -----------------------------------------------------------
@@ -276,19 +456,44 @@ namespace BubbleBar
         {
             var text = Kind.Strip(input.Text);
             if (text == "") return;
-            var spot = FreeSpot();
-            var n = new Note { text = text, tag = tag.Name, created = Notes.Today, x = spot.X + rnd.Next(-3, 4), y = spot.Y + rnd.Next(-3, 4), tilt = Crooked() };
+            var when = Typed(input.Text);
+            var n = new Note { text = when == null ? text : when.Rest, tag = tag.Name, created = Notes.Today, tilt = Crooked() };
+            if (when != null) when.PutOn(n, DateTime.Now);
+            bool later = Notes.IsLater(n);
+            if (viewLater && !later) { viewLater = false; DrawNotes(); }
+            Settle(n);
             notes.All.Add(n);
             input.Text = "";
             Save();
-            DropIn(ShowNote(n));
+            if (later == viewLater) DropIn(ShowNote(n));
+            else if (notes.IsSaved) Say("Planned for " + When.DayName(when.Day.Value, DateTime.Now, false) + ".", t.Muted);
         }
 
         void ToggleDone(Note n)
         {
             n.shipped = n.Done ? "" : Notes.Today;
+            if (n.Done) { n.now = false; n.from = ""; }
             Save();
-            Refresh(n, n.Done);
+            if (viewLater) DrawNotes(); else Refresh(n, n.Done);
+        }
+
+        void Work(Note n)
+        {
+            var before = notes.Now;
+            notes.Work(n, !n.now);
+            AfterSave();
+            if (viewLater) { viewLater = false; DrawNotes(); return; }
+            if (before != null && before != n) Refresh(before);
+            Refresh(n);
+        }
+
+        /// <summary>Moves a note between today's board and the ones for later.</summary>
+        void PutOff(Note n)
+        {
+            if (Notes.IsLater(n)) Notes.BringUp(n); else Notes.PutOff(n, DateTime.Now);
+            Save();
+            DrawNotes();
+            if (notes.IsSaved) Say(Notes.IsLater(n) ? "Moved to tomorrow." : "Moved to today.", t.Muted);
         }
 
         void Remove(Note n)
@@ -297,9 +502,12 @@ namespace BubbleBar
             if (at < 0) return;
             notes.All.RemoveAt(at);
             area.Children.Remove(shown[n]); shown.Remove(n);
+            var kept = n.Done ? notes.Remember(n) : null;       // finished work still counts for the standup
             Save();
             if (notes.IsSaved) Say("Note taken down.", t.Muted, "Undo", () =>
             {
+                if (kept != null) notes.Forget(kept);
+                if (notes.Now != null) n.now = false;
                 notes.All.Insert(Math.Min(at, notes.All.Count), n);
                 Save();
                 DrawNotes();
@@ -311,8 +519,13 @@ namespace BubbleBar
         void TidyUp()
         {
             EndEdit();
+            LineUp(shown.Keys.OrderBy(n => n.Done).ThenBy(n => !n.now).ThenBy(n => n.from).ThenBy(n => n.DueAt ?? DateTime.MaxValue).ThenBy(n => Array.IndexOf(Kind.All, Kind.Of(n))).ToList());
+        }
+
+        void LineUp(List<Note> inOrder)
+        {
             int i = 0;
-            foreach (var n in notes.All.OrderBy(n => n.Done).ThenBy(n => Array.IndexOf(Kind.All, Kind.Of(n))).ToList())
+            foreach (var n in inOrder)
             {
                 var p = Slot(i++);
                 var el = shown[n];
@@ -323,7 +536,8 @@ namespace BubbleBar
                 Glide(el, Canvas.LeftProperty, fromX); Glide(el, Canvas.TopProperty, fromY);
             }
             top = i;
-            notes.All.Sort((a, b) => Panel.GetZIndex(shown[a]).CompareTo(Panel.GetZIndex(shown[b])));
+            var order = shown.Keys.OrderBy(n => Panel.GetZIndex(shown[n])).ToList();
+            notes.All.RemoveAll(shown.ContainsKey); notes.All.AddRange(order);
             Save();
         }
 
@@ -344,14 +558,22 @@ namespace BubbleBar
             return new Point(i % 5 * StepX + layer * 12, i / 5 * StepY + Top0 + layer * 12);
         }
 
-        Point FreeSpot()
+        /// <summary>Finds a note its first place among the others it is shown with.</summary>
+        void Settle(Note n)
         {
+            var spot = FreeSpot(n);
+            n.x = spot.X + rnd.Next(-3, 4); n.y = spot.Y + rnd.Next(-3, 4); n.unplaced = false;
+        }
+
+        Point FreeSpot(Note mine)
+        {
+            var others = notes.All.Where(n => n != mine && !n.unplaced && Notes.IsLater(n) == Notes.IsLater(mine)).ToList();
             for (int i = 0; i < 5 * Rows; i++)
             {
                 var p = Slot(i);
-                if (!notes.All.Any(n => Math.Abs(n.x - p.X) < W * 0.7 && Math.Abs(n.y - p.Y) < H * 0.7)) return p;
+                if (!others.Any(n => Math.Abs(n.x - p.X) < W * 0.7 && Math.Abs(n.y - p.Y) < H * 0.7)) return p;
             }
-            return Slot(notes.All.Count);
+            return Slot(others.Count);
         }
 
         // ---- one note ------------------------------------------------------------------------
@@ -359,7 +581,11 @@ namespace BubbleBar
         void DrawNotes()
         {
             area.Children.Clear(); shown.Clear(); top = 0;
-            foreach (var n in notes.All) ShowNote(n);
+            var here = notes.All.Where(n => Notes.IsLater(n) == viewLater).ToList();
+            bool placed = false;
+            foreach (var n in here) if (n.unplaced) { Settle(n); placed = true; }
+            foreach (var n in here) ShowNote(n);
+            if (placed) notes.Save();
             UpdateScore();
         }
 
@@ -420,6 +646,12 @@ namespace BubbleBar
             // Paper with its corner folded up, like the icon on the bar.
             const string sheet = "M8,0 H140 A8,8 0 0 1 148,8 V100 L126,122 H8 A8,8 0 0 1 0,114 V8 A8,8 0 0 1 8,0 Z";
             var shape = Geometry.Parse(sheet);
+            if (n.now)
+            {
+                var ring = new Canvas { IsHitTestVisible = false };      // a canvas, because a grid would cut off the part outside the note
+                ring.Children.Add(new Path { Data = shape, Stroke = t.Accent, StrokeThickness = 7, StrokeLineJoin = PenLineJoin.Round });
+                el.Children.Add(ring);
+            }
             for (int i = 1; i <= 3; i++) el.Children.Add(new Path { Data = shape, Fill = Theme.Solid(Color.FromArgb(0x20, 0, 0, 0)), RenderTransform = new TranslateTransform(0, i * 1.6), IsHitTestVisible = false });
             el.Children.Add(new Path { Data = shape, Fill = Theme.Solid(n.Done ? Fade(kind.Paper) : kind.Paper) });
             el.Children.Add(new Path { Data = Geometry.Parse("M148,100 H132 A6,6 0 0 0 126,106 V122 Z"), Fill = Theme.Solid(Color.FromArgb(0x30, 0, 0, 0)), IsHitTestVisible = false });
@@ -429,6 +661,11 @@ namespace BubbleBar
             inside.RowDefinitions.Add(new RowDefinition());
             inside.RowDefinitions.Add(new RowDefinition { Height = new GridLength(24) });
             inside.Children.Add(new TextBlock { Text = "#" + kind.Name, FontFamily = code, FontSize = 11, Foreground = inkSoft, VerticalAlignment = VerticalAlignment.Center });
+
+            // To the left of where the cross appears.
+            var dueText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold };
+            var due = new Border { Child = dueText, CornerRadius = new CornerRadius(7), Padding = new Thickness(4, 0, 4, 1), Margin = new Thickness(0, 0, 18, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            inside.Children.Add(due);
 
             var remove = new Button { Style = (Style)FindResource("NoteIcon"), Content = "\uE711", ToolTip = "Take down", HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, -4, 0), Opacity = 0 };
             AutomationProperties.SetName(remove, "Take down");
@@ -449,8 +686,30 @@ namespace BubbleBar
             AutomationProperties.SetName(check, "Done");
             check.Click += (s, e) => ToggleDone(n);
             foot.Children.Add(check);
-            var since = n.Done ? null : Notes.Since(n);
-            if (since != null) foot.Children.Add(new TextBlock { Text = since, FontSize = 11.5, Foreground = inkSoft, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 1) });
+            if (!n.Done)
+            {
+                var work = new Button { Style = (Style)FindResource("NoteIcon"), Content = n.now ? "\uE769" : "\uE768", ToolTip = n.now ? "Pause" : "Work on this now", Margin = new Thickness(3, 0, 0, 0) };
+                AutomationProperties.SetName(work, n.now ? "Pause" : "Work on this now");
+                work.Click += (s, e) => Work(n);
+                foot.Children.Add(work);
+            }
+            var side = new TextBlock { FontSize = 11.5, Foreground = inkSoft, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 1) };
+            if (n.now) { side.Foreground = ink; side.FontWeight = FontWeights.SemiBold; }
+            foot.Children.Add(side);
+            Action live = () =>
+            {
+                var time = DateTime.Now;
+                side.Text = n.Done ? "" : n.now ? When.Spent(n.spent) : Notes.IsLater(n) ? DayOf(n, time) : Notes.Since(n) ?? "";
+                bool set = n.DueAt != null && !n.Done, late = set && n.DueAt <= time;
+                due.Visibility = set ? Visibility.Visible : Visibility.Collapsed;
+                if (!set) return;
+                dueText.Text = n.from == Notes.Key(n.DueAt.Value) ? When.Clock(n.DueAt.Value) : When.Short(n.DueAt.Value, time);
+                dueText.Foreground = late ? Brushes.White : ink;
+                due.Background = late ? ink : Brushes.Transparent;
+                due.ToolTip = (late ? "Was due " : "Reminds you ") + When.DayName(n.DueAt.Value, time, false) + " at " + When.Clock(n.DueAt.Value);
+            };
+            live();
+            el.Tag = live;
             Grid.SetRow(foot, 2); inside.Children.Add(foot);
             el.Children.Add(inside);
 
@@ -474,11 +733,19 @@ namespace BubbleBar
                 if (e.Key == Key.Space) ToggleDone(n);
                 else if (e.Key == Key.Enter || e.Key == Key.F2) Edit(n, inside, words);
                 else if (e.Key == Key.Delete) Remove(n);
+                else if (e.Key == Key.N && !n.Done) Work(n);
+                else if (e.Key == Key.B) BreakDown(n);
                 else return;
                 e.Handled = true;
             };
             el.MouseRightButtonUp += (s, e) => { e.Handled = true; OpenMenu(el, n, () => Edit(n, inside, words)); };
             return el;
+        }
+
+        static string DayOf(Note n, DateTime now)
+        {
+            DateTime d;
+            return DateTime.TryParse(n.from, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out d) ? When.DayName(d, now, false) : "";
         }
 
         /// <summary>Finished paper is paler: halfway to the board's own color would be muddy, so it goes grey instead.</summary>
@@ -566,9 +833,13 @@ namespace BubbleBar
                 var typed = Kind.In(box.Text);
                 if (keep && text != "" && (text != n.text || typed != null))
                 {
-                    n.text = text;
+                    // A day or time counts when it is new. One that was already in the text had been kept as ordinary words.
+                    var when = When.Read(n.text, DateTime.Now) == null ? When.Read(text, DateTime.Now) : null;
+                    n.text = when == null ? text : when.Rest;
+                    if (when != null) { when.PutOn(n, DateTime.Now); if (Notes.IsLater(n)) { n.now = false; n.unplaced = true; } }
                     if (typed != null) n.tag = typed.Name;
                     Save();
+                    if (when != null && !closing) { DrawNotes(); if (notes.IsSaved) Say(Notes.IsLater(n) ? "Planned for " + DayOf(n, DateTime.Now) + "." : n.DueAt != null ? "Reminder set." : "", t.Muted); return; }
                 }
                 Refresh(n);
             };
@@ -590,7 +861,16 @@ namespace BubbleBar
             EndEdit();
             var m = new ContextMenu { PlacementTarget = el, Placement = PlacementMode.MousePoint, Resources = Resources };
             Bar.Add(m, n.Done ? "Not done after all" : "Ship it", () => ToggleDone(n));
+            if (!n.Done) Bar.Add(m, n.now ? "Pause" : "Work on this now", () => Work(n));
             Bar.Add(m, "Edit", () => Dispatcher.BeginInvoke(edit, DispatcherPriority.ContextIdle));     // after the menu has given the keyboard back
+            if (!n.Done && Ai.Ready) Bar.Add(m, "Break into steps with AI", () => BreakDown(n));
+            if (!n.Done)
+            {
+                m.Items.Add(new Separator());
+                if (n.DueAt <= DateTime.Now) Bar.Add(m, "Remind me in 10 minutes", () => { notes.Snooze(n); AfterSave(); Refresh(n); });
+                if (n.DueAt != null) Bar.Add(m, "Remove the reminder", () => { n.DueAt = null; Save(); Refresh(n); });
+                Bar.Add(m, Notes.IsLater(n) ? "Do it today" : "Move to tomorrow", () => PutOff(n));
+            }
             m.Items.Add(new Separator());
             foreach (var k in Kind.All)
             {
@@ -646,12 +926,42 @@ namespace BubbleBar
       <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='B' Property='Opacity' Value='0.86'/></Trigger></ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
+  <Style x:Key='Outline' TargetType='Button' BasedOn='{StaticResource Main}'>
+    <Setter Property='Foreground' Value='{DynamicResource Ink}'/>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'>
+      <Border x:Name='B' Background='Transparent' BorderBrush='{DynamicResource Hover}' BorderThickness='1.5' CornerRadius='12' Padding='16,0,16,2'><ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+      <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='B' Property='Background' Value='{DynamicResource Hover}'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style x:Key='Link' TargetType='Button'>
     <Setter Property='VerticalAlignment' Value='Center'/>
     <Setter Property='Foreground' Value='{DynamicResource Accent}'/><Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/><Setter Property='FontSize' Value='13'/><Setter Property='FontWeight' Value='SemiBold'/>
     <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'>
       <Border x:Name='B' Background='Transparent' CornerRadius='8' Padding='7,3,7,4'><ContentPresenter/></Border>
       <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='B' Property='Background' Value='{DynamicResource Hover}'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key='Soft' TargetType='Button' BasedOn='{StaticResource Link}'>
+    <Setter Property='Foreground' Value='{DynamicResource Ink}'/><Setter Property='FontWeight' Value='Normal'/>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'>
+      <Border x:Name='B' Background='{DynamicResource Hover}' CornerRadius='10' Padding='12,6,12,8'><ContentPresenter/></Border>
+      <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='B' Property='Opacity' Value='0.75'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key='When' TargetType='Button' BasedOn='{StaticResource Link}'>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'>
+      <Border x:Name='B' Background='Transparent' BorderBrush='{DynamicResource Accent}' BorderThickness='1.5' CornerRadius='10' Padding='11,2,11,4'><ContentPresenter/></Border>
+      <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='B' Property='Background' Value='{DynamicResource Hover}'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key='View' TargetType='ToggleButton'>
+    <Setter Property='Foreground' Value='{DynamicResource Muted}'/><Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/><Setter Property='FontSize' Value='13'/>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ToggleButton'>
+      <Border x:Name='B' Background='Transparent' CornerRadius='10' Padding='12,4,12,6'><ContentPresenter/></Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property='IsMouseOver' Value='True'><Setter Property='Foreground' Value='{DynamicResource Ink}'/></Trigger>
+        <Trigger Property='IsChecked' Value='True'><Setter TargetName='B' Property='Background' Value='{DynamicResource Accent}'/><Setter Property='Foreground' Value='{DynamicResource OnAccent}'/></Trigger>
+      </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style x:Key='Chip' TargetType='RadioButton'>

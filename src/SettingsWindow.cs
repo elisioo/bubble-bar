@@ -59,7 +59,7 @@ namespace BubbleBar
             // Dragging a slider fires constantly; the bar is redrawn at most every 80 ms.
             apply = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
             apply.Tick += (s, e) => { apply.Stop(); UpdateAccent(); bar.ApplySettings(); };
-            Closing += (s, e) => { if (apply.IsEnabled) { apply.Stop(); bar.ApplySettings(); } };
+            Closing += (s, e) => { if (apply.IsEnabled || aiAboutChanged) { apply.Stop(); bar.ApplySettings(); } };
             KeyDown += (s, e) => { if (e.Key == Key.Escape) Close(); };
             // Pins and switches can also change from the bar's right-click menu.
             Activated += (s, e) => ShowPage(page);
@@ -93,7 +93,7 @@ namespace BubbleBar
             head.MouseLeftButtonDown += (s, e) => DragMove();
             g.Children.Add(head);
 
-            foreach (var name in new[] { "Look", "Bubbles", "Apps" })
+            foreach (var name in new[] { "Look", "Bubbles", "Apps", "AI" })
             {
                 var n = name;
                 var t = new RadioButton { Content = n, IsChecked = n == page, GroupName = "tabs", Tag = n };
@@ -117,9 +117,10 @@ namespace BubbleBar
         void ShowPage(string name)
         {
             page = name;
-            loading = true;
+            if (aiAboutChanged) { aiAboutChanged = false; Changed(); }
+            loading = true; aiShow = () => { };
             pages.Children.Clear();
-            pages.Children.Add(name == "Look" ? LookPage() : name == "Bubbles" ? BubblesPage() : AppsPage());
+            pages.Children.Add(name == "Look" ? LookPage() : name == "Bubbles" ? BubblesPage() : name == "AI" ? AiPage() : AppsPage());
             loading = false;
         }
 
@@ -264,6 +265,7 @@ namespace BubbleBar
             p.Children.Add(Toggle("24-hour clock", null, C.clock24h, v => C.clock24h = v));
             p.Children.Add(Toggle("Hide the Windows taskbar", "Off shows both, with the bubble bar on top", C.hideWindowsTaskbar, v => C.hideWindowsTaskbar = v));
             p.Children.Add(MotionChoice());
+            p.Children.Add(SoundChoice());
             p.Children.Add(Toggle("Start with Windows", null, C.startWithWindows, v => C.startWithWindows = v));
             return p;
         }
@@ -281,18 +283,36 @@ namespace BubbleBar
                 note.Text = always ? "Warning: uses more battery" : C.moveWithMusic == "never" ? "Stays still, still shows the song" : "Stays still on battery to save power";
                 note.Foreground = always ? Theme.Solid(Color.FromRgb(0xFF, 0xC0, 0x5C)) : muted;
             };
+            var now = C.moveWithMusic == "always" || C.moveWithMusic == "never" ? C.moveWithMusic : "charging";
+            say();
+            return Choice(words, "motion", now, new[] { new[] { "always", "Always" }, new[] { "charging", "When charging" }, new[] { "never", "Never" } },
+                          v => { C.moveWithMusic = v; say(); Changed(); });
+        }
+
+        /// <summary>What a reminder sounds like. A click plays it, and clicking the same one again plays it again.</summary>
+        UIElement SoundChoice()
+        {
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            words.Children.Add(Label("Reminder sound", 13.5, text));
+            words.Children.Add(Label("Click one to hear it", 11.5, muted));
+            var now = C.reminderSound == "bell" || C.reminderSound == "off" ? C.reminderSound : "pop";
+            return Choice(words, "sound", now, new[] { new[] { "pop", "Bubble pop" }, new[] { "bell", "Order bell" }, new[] { "off", "Off" } },
+                          v => { C.reminderSound = v; Sounds.Play(v); Changed(); });
+        }
+
+        /// <summary>Words on the left, and on the right a strip where one of a few options is on. Each option is its value and its name.</summary>
+        UIElement Choice(UIElement words, string group, string now, string[][] options, Action<string> pick)
+        {
             var choices = new StackPanel { Orientation = Orientation.Horizontal };
-            foreach (var k in new[] { new[] { "always", "Always" }, new[] { "charging", "When charging" }, new[] { "never", "Never" } })
+            foreach (var k in options)
             {
                 var value = k[0];
-                var b = new RadioButton { Content = k[1], GroupName = "motion", Tag = value, FontSize = 12, Padding = new Thickness(11, 4, 11, 6),
-                                          IsChecked = value == "charging" ? C.moveWithMusic != "always" && C.moveWithMusic != "never" : C.moveWithMusic == value };
-                b.Click += (s, e) => { C.moveWithMusic = value; say(); Changed(); };
+                var b = new RadioButton { Content = k[1], GroupName = group, Tag = value, FontSize = 12, Padding = new Thickness(11, 4, 11, 6), IsChecked = value == now };
+                b.Click += (s, e) => pick(value);
                 choices.Children.Add(b);
             }
-            say();
             var strip = new Border { Child = choices, Background = card, CornerRadius = new CornerRadius(17), Padding = new Thickness(3), VerticalAlignment = VerticalAlignment.Center };
-            var g = new DockPanel { MinHeight = 48 };
+            var g = new DockPanel { MinHeight = 44 };
             DockPanel.SetDock(strip, System.Windows.Controls.Dock.Right);
             g.Children.Add(strip); g.Children.Add(words);
             return g;
@@ -303,7 +323,7 @@ namespace BubbleBar
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             words.Children.Add(Label(name, 13.5, text));
             if (about != null) words.Children.Add(Label(about, 11.5, muted));
-            var c = new CheckBox { Content = words, IsChecked = on, MinHeight = 48 };
+            var c = new CheckBox { Content = words, IsChecked = on, MinHeight = 44 };
             c.Click += (s, e) => { set(c.IsChecked == true); Changed(); };
             return c;
         }
@@ -413,6 +433,165 @@ namespace BubbleBar
             return found.OrderBy(a => a.name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
 
+        // ---- AI -------------------------------------------------------------------------------
+
+        string aiSays = ""; bool aiFine = true, aiChecking, aiKeyOpen, aiAboutChanged;
+        Action aiShow = () => { };          // refreshes the AI page that is open now
+
+        bool Connected(string id) { return C.aiHelp && C.aiService == id && (id != "groq" || Ai.HasSavedKey || Ai.HasOtherKey); }
+        void AiSay(string s, bool fine) { aiSays = s; aiFine = fine; aiShow(); }
+
+        /// <summary>Only one answers at a time, so connecting one disconnects the other. Then it's asked something made up, to see that it works.</summary>
+        void Connect(string id)
+        {
+            C.aiHelp = Ai.On = true; C.aiService = Ai.Service = id; aiKeyOpen = false;
+            Changed(); SelfCheck();
+        }
+        void Disconnect() { C.aiHelp = Ai.On = false; Changed(); AiSay("Disconnected. Nothing leaves this PC.", true); }
+
+        async void SelfCheck()
+        {
+            if (aiChecking) return;
+            var id = C.aiService; var app = AiApp.Find(id); var name = app == null ? "Groq" : app.Name;
+            aiChecking = true; AiSay("Checking " + name + " with a made-up task. This can take half a minute", true);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            string problem = null;
+            try { await Ai.Try(); } catch (AiError x) { problem = x.Message; }
+            aiChecking = false;
+            if (!Connected(id)) { if (C.aiHelp) SelfCheck(); else aiShow(); return; }       // another one was chosen meanwhile
+            int seconds = Math.Max(1, (int)Math.Round(clock.Elapsed.TotalSeconds));
+            AiSay(problem ?? name + " works. It answered in " + seconds + (seconds == 1 ? " second." : " seconds."), problem == null);
+        }
+
+        UIElement AiPage()
+        {
+            var p = new StackPanel();
+            var head = new DockPanel { Height = 32 };
+            var check = Btn("Self-check", SelfCheck, "Soft"); check.Padding = new Thickness(12, 4, 12, 6); check.FontSize = 12;
+            DockPanel.SetDock(check, System.Windows.Controls.Dock.Right);
+            head.Children.Add(check); head.Children.Add(Label("AI on this PC", 13.5, text, true));
+            p.Children.Add(head);
+            var chips = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            p.Children.Add(chips);
+            var state = Paragraph(""); state.Margin = new Thickness(0, 4, 0, 14);
+            System.Windows.Automation.AutomationProperties.SetLiveSetting(state, System.Windows.Automation.AutomationLiveSetting.Polite);
+            p.Children.Add(state);
+            var key = KeyPart(); p.Children.Add(key);
+
+            p.Children.Add(Label("About your work", 13.5, text, true));
+            var why = Paragraph("Optional. A line about your project and tools makes the answers fit better."); why.Margin = new Thickness(0, 4, 0, 8);
+            p.Children.Add(why);
+            var about = new TextBox { Text = C.aiAbout, MaxLength = 300, Height = 54, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 18) };
+            System.Windows.Automation.AutomationProperties.SetName(about, "About your work");
+            about.TextChanged += (s, e) => { C.aiAbout = Ai.About = about.Text; aiAboutChanged = true; };
+            about.LostFocus += (s, e) => { if (aiAboutChanged) { aiAboutChanged = false; Changed(); } };
+            p.Children.Add(about);
+
+            p.Children.Add(Label("What it does", 13.5, text, true));
+            p.Children.Add(Paragraph("Right-click a note to break it into steps. Click the light bulb on the board to ask what to do first."));
+            p.Children.Add(Label("What leaves this PC", 13.5, text, true));
+            var leaves = Paragraph(""); leaves.Margin = new Thickness(0, 4, 0, 0); p.Children.Add(leaves);
+
+            aiShow = () =>
+            {
+                int focus = chips.Children.Cast<FrameworkElement>().ToList().FindIndex(c => c.IsKeyboardFocusWithin);
+                chips.Children.Clear();
+                foreach (var app in AiApp.All)
+                {
+                    var a = app; bool on = Connected(a.Id), here = a.Program != null;
+                    chips.Children.Add(Chip(a.Name, on, here || on, on ? "Disconnect" : here ? "Connect" : "Get it", () => { if (on) Disconnect(); else if (here) Connect(a.Id); else Browse(a.Site); }));
+                }
+                bool groq = Connected("groq"), hasKey = Ai.HasSavedKey || Ai.HasOtherKey;
+                chips.Children.Add(Chip("Groq", groq, true, groq ? "Disconnect" : hasKey ? "Connect" : "Add key", () =>
+                {
+                    if (groq) Disconnect(); else if (hasKey) Connect("groq"); else { aiKeyOpen = !aiKeyOpen; aiShow(); }
+                }));
+                if (focus >= 0) chips.Children[focus].MoveFocus(new TraversalRequest(FocusNavigationDirection.First));     // the keyboard stays where it was
+                key.Visibility = aiKeyOpen || groq ? Visibility.Visible : Visibility.Collapsed;
+                var now = !C.aiHelp ? null : C.aiService == "groq" ? (groq ? "Groq" : null) : AiApp.Find(C.aiService) == null ? null : AiApp.Find(C.aiService).Name;
+                check.Visibility = now != null ? Visibility.Visible : Visibility.Hidden; check.IsEnabled = !aiChecking;
+                state.Text = aiSays != "" ? aiSays : now == null ? "Connect one to use AI on the board. These apps use the account you're already signed in to, so there's no key to add."
+                           : now == "Groq" ? "Groq is connected, with your own key." : now + " is connected. It uses the account you're signed in to there, and counts toward its limits.";
+                state.Foreground = aiFine ? muted : Theme.Solid(Color.FromRgb(0xFF, 0xC0, 0x5C));
+                leaves.Text = (now == null ? "Nothing while none is connected. Once one is, and only when you ask, it gets" : "Only when you ask, and only to " + now + ":") +
+                    " the text and tag of the note you break down, or today's open notes with their tags, dates and due times, plus what you wrote above." +
+                    (now == "Antigravity" ? " Antigravity keeps each question in its history, and Google may use it to improve its products unless you turn that off there."
+                    : now == null || now == "Groq" ? "" : " What happens to it there depends on your privacy settings in " + now + ".");
+            };
+            aiShow();
+            return p;
+        }
+
+        /// <summary>A rounded strip with a name and one button, and a dot that lights up when it is connected.</summary>
+        UIElement Chip(string name, bool on, bool here, string action, Action act)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var dot = new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, Margin = new Thickness(12, 0, 8, 0), Fill = Theme.Solid(Color.FromArgb(0x40, 255, 255, 255)) };
+            if (on) dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Accent");
+            row.Children.Add(dot);
+            row.Children.Add(Label(name, 13, here ? text : muted));
+            var b = Btn(action, act, "Soft"); b.FontSize = 12; b.Padding = new Thickness(11, 4, 11, 6); b.Margin = new Thickness(10, 3, 3, 3);
+            System.Windows.Automation.AutomationProperties.SetName(b, action + " " + name);
+            row.Children.Add(b);
+            return new Border { Child = row, Background = card, CornerRadius = new CornerRadius(17), Margin = new Thickness(0, 0, 8, 8) };
+        }
+
+        void Browse(string page) { try { System.Diagnostics.Process.Start(page); } catch (Exception) { AiSay("Open " + page + " in your browser.", false); } }
+
+        /// <summary>Where a Groq key is added or removed.</summary>
+        UIElement KeyPart()
+        {
+            var p = new StackPanel { Margin = new Thickness(0, 0, 0, 18) };
+            p.Children.Add(Label("Your Groq key", 13.5, text, true));
+            var note = Paragraph(""); note.Margin = new Thickness(0, 4, 0, 10);
+            Action<string, bool> say = (s, good) => { note.Text = s; note.Foreground = good ? muted : Theme.Solid(Color.FromRgb(0xFF, 0xC0, 0x5C)); };
+            var box = new PasswordBox { Style = (Style)Resources["Secret"], MaxLength = 300 };
+            System.Windows.Automation.AutomationProperties.SetName(box, "Groq key");
+            var row = new DockPanel();
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 0, 0) };
+            var forget = Btn("Remove", () => { }, "Soft"); forget.Margin = new Thickness(6, 0, 0, 0);
+            Action show = () =>
+            {
+                forget.Visibility = Ai.HasSavedKey ? Visibility.Visible : Visibility.Collapsed;
+                say(Ai.HasSavedKey ? "Saved on this PC, encrypted for your Windows account. Paste another one to replace it."
+                    : Ai.HasOtherKey ? "Using the key from your .env file or environment. You don't need to add one here."
+                    : "Paste your key here. Groq has a free plan, and each person uses their own key.", true);
+            };
+            forget.Click += (s, e) =>
+            {
+                try { Ai.ForgetKey(); } catch (Exception) { say("Couldn't remove the key. Delete groq.key next to the program.", false); return; }
+                show(); aiKeyOpen = true;
+                if (C.aiService == "groq" && !Ai.HasOtherKey) Disconnect(); else { Changed(); aiShow(); }
+            };
+            var save = Btn("Save", () => { }, "Main");
+            save.Click += async (s, e) =>
+            {
+                var key = Ai.Clean(box.Password);
+                if (key == null) { say("That doesn't look like a key. Copy all of it, starting with gsk_.", false); return; }
+                save.IsEnabled = false; say("Checking the key with Groq", true);
+                string problem = null;
+                try { await Ai.Check(key); } catch (AiError x) { problem = x.Message; }
+                save.IsEnabled = true;
+                if (problem != null && problem.Contains("accept")) { say("Groq didn't accept this key, so it wasn't saved.", false); return; }
+                try { Ai.SaveKey(key); } catch (Exception) { say("Couldn't save the key on this PC.", false); return; }
+                box.Clear(); show();
+                if (problem != null) { say("Saved, but not checked yet. " + problem, false); aiShow(); }
+                else Connect("groq");
+            };
+            box.KeyDown += (s, e) => { if (e.Key == Key.Enter) { save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); e.Handled = true; } };
+            buttons.Children.Add(save); buttons.Children.Add(forget);
+            DockPanel.SetDock(buttons, System.Windows.Controls.Dock.Right);
+            row.Children.Add(buttons); row.Children.Add(box);
+            p.Children.Add(note); p.Children.Add(row);
+            var get = Btn("Get a key from Groq", () => Browse(Ai.KeyPage), "Soft");
+            get.HorizontalAlignment = HorizontalAlignment.Left; get.Margin = new Thickness(0, 10, 0, 0);
+            p.Children.Add(get);
+            show();
+            return p;
+        }
+
+        static TextBlock Paragraph(string s) { return new TextBlock { Text = s, FontSize = 12.5, Foreground = muted, TextWrapping = TextWrapping.Wrap, LineHeight = 19, Margin = new Thickness(0, 4, 0, 18) }; }
+
         // ---- small builders -----------------------------------------------------------------
 
         static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
@@ -500,6 +679,13 @@ namespace BubbleBar
       </Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
+  <Style x:Key='Secret' TargetType='PasswordBox'>
+    <Setter Property='Foreground' Value='#F1F6F4'/><Setter Property='CaretBrush' Value='#F1F6F4'/><Setter Property='FontSize' Value='12.5'/>
+    <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='PasswordBox'>
+      <Border x:Name='B' Background='#14FFFFFF' BorderBrush='#26FFFFFF' BorderThickness='1' CornerRadius='8' Padding='9,4,9,5'><ScrollViewer x:Name='PART_ContentHost' VerticalAlignment='Center'/></Border>
+      <ControlTemplate.Triggers><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='B' Property='BorderBrush' Value='{DynamicResource Accent}'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style TargetType='TextBox'>
     <Setter Property='Foreground' Value='#F1F6F4'/><Setter Property='CaretBrush' Value='#F1F6F4'/><Setter Property='FontSize' Value='12.5'/><Setter Property='VerticalAlignment' Value='Center'/>
     <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='TextBox'>

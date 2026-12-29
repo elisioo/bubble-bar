@@ -30,7 +30,7 @@
 
 - **Your apps as bubbles.** Pinned and open apps sit together, and a small mark shows which ones are open and which one you're using.
 - **A bar that feels alive.** It ripples when you hover over, open or switch apps, and moves with your music.
-- **A board for today's tasks.** Pin sticky notes, drag them around, and stamp them "shipped" when they're done.
+- **A board for today's tasks.** Pin sticky notes, see what you're working on right on the bar, and get reminded when something is due. If you like, AI can break a task into steps or suggest what to do first.
 - **A verse every day.** Large text floats in the middle of your screen until you click **Amen**.
 - **Everything at a glance.** Clock, battery, Wi-Fi, volume, network speed, memory, and whether your mic or camera is in use.
 - **Music controls.** The current song appears while it plays. Hover over it to pause or skip.
@@ -82,11 +82,40 @@ Click the sticky note on the bar to open a pinboard for the day's work. The note
 - Type a task and press **Enter** to pin it. Pick its color below the notes, or type the area: `#frontend`, `#backend`, `#database`, `#devops`, `#bug` or `#todo`. Short forms like `#ui`, `#api`, `#db` and `#ops` work too.
 - Click the circle to ship a note. Drag notes anywhere, double-click to edit, and right-click for more.
 - Unfinished notes stay until they're done, and show since when. Shipped notes come down the next day.
+- Click the play button on a note to work on it now. The bar shows its name and the time you've spent. The clock rests while your PC is locked, asleep or its screen is off.
+- Type a day or time at the start or end of a task. What was understood shows above the box, and a click on it keeps the words as they are.
+- **Copy standup** copies what you shipped last and what you're on today, ready to paste into a chat.
 - Drag the board by its top or any empty spot to move it. It opens there next time. Double-click its top to put it back above the bar.
 - The board closes when you click elsewhere. Click its pin to keep it open while you work.
 - To turn it off, open the settings, then **Bubbles**, then **Today's board**. Your notes are kept.
 
-With the keyboard: **Tab** moves between notes, **Space** ships one, **Enter** edits it, **Delete** takes it down and **Esc** closes the board.
+| Type | What happens |
+|---|---|
+| `deploy to staging 3pm` or `16:30` | Reminds you at that time |
+| `review the PR in 20 min` | Reminds you in 20 minutes |
+| `call the client tomorrow 10am` | Waits under **Later**, comes up tomorrow, and reminds you at 10 |
+| `plan the sprint monday` or `next week` | Waits under **Later** until Monday |
+| `send the invoice by friday` | Stays on the board, and reminds you on Friday at 9 |
+
+A reminder slides in above the bar with the task on it, and a bubble pops. To hear an order bell instead, or nothing, open the settings, then **Bubbles**, then **Reminder sound**. Ship it, ask for 10 more minutes, or click it to open the board. It stays until you do something with it, waits while an app is full screen, and never takes your keyboard.
+
+With the keyboard: **Tab** moves between notes, **Space** ships one, **N** starts or pauses it, **B** breaks it into steps when AI help is on, **Enter** edits it, **Delete** takes it down and **Esc** closes the board.
+
+### AI help, if you want it
+
+This is off until you connect one of these in the settings, under **AI**:
+
+| Connect | What you need |
+|---|---|
+| **Claude Code**, **Codex** or **Antigravity** | The app on this PC, signed in. There's no key to add. |
+| **Groq** | [Your own key](https://console.groq.com/keys). Groq has a free plan, and answers fastest. |
+
+Bubble Bar checks that it works with a made-up task. Only one is connected at a time, and questions count toward your own limits there. Under **About your work**, you can add a line about your project and tools, so the answers fit better.
+
+- **Break a task into steps:** right-click a note, then **Break into steps with AI**. "Build checkout page" becomes a few smaller notes, each with its own tag.
+- **Ask what to do first:** click the light bulb at the top of the board. Your notes line up in the suggested order, with a reason for the first one.
+
+Both have an **Undo**. AI can be wrong, so treat its steps and order as suggestions.
 
 ## Verse of the day
 
@@ -163,7 +192,22 @@ On battery, the bar stays still while music plays, which brought Droplets down f
 <summary><b>Does it collect anything about me?</b></summary>
 <br>
 
-No. Bubble Bar doesn't send anything over the internet. Your settings stay in `app\config.json` and your notes in `app\notes.json` on your PC. Both are left out of the repository.
+No. Your settings stay in `app\config.json` and your notes in `app\notes.json` on your PC. Both are left out of the repository.
+
+Bubble Bar only uses the internet if you connect an AI, and none is connected to begin with. Then, only when you ask for it, it sends to the one you chose:
+
+- **To break down a task:** the text and tag of that note.
+- **To suggest what to do first:** today's open notes, with their tags, dates and due times.
+- **With both:** what you wrote under **About your work**.
+- **To check that it works:** a made-up task, or just the key if you save one for Groq.
+
+What happens to it there is up to that service and your settings with it:
+
+- **Claude Code and Codex:** your privacy settings in that account apply.
+- **Antigravity:** it keeps each question in its own history. On personal accounts, Google may use it to improve its products, and people may review it, unless you turn that off in Antigravity.
+- **Groq:** it says it [doesn't keep this by default](https://console.groq.com/docs/your-data), but may log it for up to 30 days to fix problems or investigate abuse.
+
+For the apps, Bubble Bar starts the one on your PC and reads its answer. It never sees your sign-in. A Groq key is saved in `app\groq.key`, encrypted for your Windows account, and is sent only to Groq.
 </details>
 
 <details>
@@ -187,6 +231,11 @@ It's plain C# and WPF on the .NET Framework 4.8 that comes with Windows, with no
 | [`Bubbles.cs`](src/Bubbles.cs) | Status, music, network and memory |
 | [`Notes.cs`](src/Notes.cs) | The notes themselves, saving them, and their bubble |
 | [`Board.cs`](src/Board.cs) | Today's board |
+| [`Toasts.cs`](src/Toasts.cs) | The reminders that slide in |
+| [`Ai.cs`](src/Ai.cs) | The optional AI help, and everything that is sent |
+| [`AiApps.cs`](src/AiApps.cs) | Asking Claude Code, Codex or Antigravity on this PC |
+| [`Sounds.cs`](src/Sounds.cs) | The reminder sounds, calculated instead of recorded |
+| [`When.cs`](src/When.cs) | Understanding days and times in a task |
 | [`Verse.cs`](src/Verse.cs) | The verse of the day |
 | [`SettingsWindow.cs`](src/SettingsWindow.cs) | The settings window |
 | [`Startup.cs`](src/Startup.cs) | Opening at sign-in |

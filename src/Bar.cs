@@ -58,7 +58,7 @@ namespace BubbleBar
             Place();
             savedText = ReadConfigText();
             audio.Reconnect();
-            notes.Changed += () => { if (notesBubble != null) notesBubble.Update(); };
+            notes.Changed += () => { if (notesBubble != null) notesBubble.Update(); UpdateToasts(); };
             Build();
 
             hookProc = (hook, ev, h, obj, child, thread, time) => RefreshSoon();
@@ -82,6 +82,8 @@ namespace BubbleBar
             if (water != null) { water.Dispose(); water = null; }
             status = null; mediaBubble = null; network = null; memory = null; notesBubble = null;
 
+            When.Clock24 = cfg.clock24h;
+            Ai.On = cfg.aiHelp; Ai.Service = cfg.aiService; Ai.Model = cfg.aiModel; Ai.About = cfg.aiAbout;
             var t = theme = new Theme(cfg);
             Resources = t.MenuStyles();
             var row = new StackPanel { Orientation = Orientation.Horizontal, Height = 60 };
@@ -90,7 +92,7 @@ namespace BubbleBar
             row.Children.Add((dock = new Dock(t, cfg, this, lastSample == null)).Root);
             if (cfg.showNetwork) row.Children.Add((network = new NetworkBubble(t)).Root);
             if (cfg.showMemory) row.Children.Add((memory = new MemoryBubble(t)).Root);
-            if (cfg.showNotes) row.Children.Add((notesBubble = new NotesBubble(t, notes, ToggleBoard)).Root);
+            if (cfg.showNotes) row.Children.Add((notesBubble = new NotesBubble(t, notes, ToggleBoard, cfg.design == "classic")).Root);
 
             row.LayoutTransform = new ScaleTransform(Zoom, Zoom);
             // Shrinks the whole bar when many apps are open, instead of running off the screen.
@@ -187,6 +189,8 @@ namespace BubbleBar
             RefreshWindows();
             UpdateVerse(true);
             if (board != null) { if (cfg.showNotes) { board.Restyle(theme); PlaceBoard(); } else board.Close(); }
+            if (toasts != null) toasts.Restyle(theme);
+            UpdateToasts();
         }
 
         public Config Config { get { return cfg; } }
@@ -231,7 +235,7 @@ namespace BubbleBar
         {
             if (msg == (int)taskbarCreated) { appbar = false; ApplyTaskbar(); }                 // Explorer restarted
             else if (msg == Native.WM_POWERBROADCAST || msg == Native.WM_WTSSESSION_CHANGE) OnPowerMessage(msg, w.ToInt32(), l);
-            else if (msg == Native.WM_DISPLAYCHANGE) Dispatcher.BeginInvoke(new Action(() => { Place(); ReserveSpace(); PlaceBoard(); }), DispatcherPriority.Background);
+            else if (msg == Native.WM_DISPLAYCHANGE) Dispatcher.BeginInvoke(new Action(() => { Place(); ReserveSpace(); PlaceBoard(); if (toasts != null) PlaceToasts(); }), DispatcherPriority.Background);
             else if (msg == (int)appbarMsg && w.ToInt32() == Native.ABN_POSCHANGED) ReserveSpace();
             return IntPtr.Zero;
         }
@@ -283,6 +287,7 @@ namespace BubbleBar
             if (screenNotice != IntPtr.Zero) Native.UnregisterPowerSettingNotification(screenNotice);
             Native.WTSUnRegisterSessionNotification(hwnd);
             CloseVerse();
+            if (notes.Now != null) notes.Save();        // the last minute of work
             watcher.Dispose();
             RestoreTaskbar();
             base.OnClosing(e);
@@ -303,6 +308,15 @@ namespace BubbleBar
                 if (notesBubble != null) notesBubble.Update();
                 if (board != null) board.Restyle(theme);
             }
+            if (notes.Tick()) hops = 12;
+            if (notesBubble != null)
+            {
+                notesBubble.Update();
+                // A reminder hops for the better part of a minute. After that its words stay on the bar until they are clicked.
+                if (notes.Alerts.Count == 0) hops = 0;
+                else if (hops > 0 && !fullscreen && ticks % 3 == 0) { hops--; notesBubble.Hop(); }
+            }
+            if (board != null) board.Tick();
             RefreshWindows();
             // Explorer sometimes shows its taskbar again by itself.
             if (cfg.hideWindowsTaskbar && !TrayPopup.Busy) { WindowsTaskbar.Hide(); if (!appbar) ReserveSpace(); }
@@ -340,6 +354,7 @@ namespace BubbleBar
                 Visibility = full ? Visibility.Hidden : Visibility.Visible;
                 if (verse != null) verse.Visibility = Visibility;
                 if (board != null) board.Visibility = Visibility;
+                UpdateToasts();
                 UpdatePace();
             }
             if (!full) Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
@@ -377,10 +392,12 @@ namespace BubbleBar
         // ---- today's board ----------------------------------------------------------
 
         Board board;
+        int hops;
         DateTime boardClosed;
 
         void ToggleBoard()
         {
+            notes.Seen();
             if (board != null) { board.Close(); return; }
             if ((DateTime.UtcNow - boardClosed).TotalMilliseconds < 250) return;    // this same click has just closed it
             board = new Board(theme, notes) { Owner = this };
@@ -393,6 +410,50 @@ namespace BubbleBar
             board.Show();
             board.Activate();
         }
+
+        Toasts toasts;
+
+        /// <summary>Shows a card for every note that has come due. They wait while an app is full screen.</summary>
+        void UpdateToasts()
+        {
+            if (hwnd == IntPtr.Zero || restored) return;
+            heard.RemoveAll(n => !notes.Alerts.Contains(n));        // one that was put off makes a sound again next time
+            bool wanted = cfg.showNotes && !fullscreen && notes.Alerts.Count > 0;
+            if (toasts == null)
+            {
+                if (!wanted) return;
+                var mine = toasts = new Toasts(theme, notes, OpenBoard, () => { if (board != null) board.Redraw(); }) { Owner = this };
+                mine.Closed += (s, e) => { if (toasts == mine) toasts = null; if (!restored && notes.Alerts.Count > 0) Dispatcher.BeginInvoke(new Action(UpdateToasts), DispatcherPriority.Background); };
+                PlaceToasts();
+                mine.Show();
+                mine.Sync();
+                Announce();
+                return;
+            }
+            if (toasts.Visibility == Visibility.Visible == fullscreen) toasts.Visibility = fullscreen ? Visibility.Hidden : Visibility.Visible;
+            if (cfg.showNotes) { PlaceToasts(); toasts.Sync(); } else toasts.Close();
+            if (wanted) Announce();
+        }
+
+        readonly List<Note> heard = new List<Note>();
+
+        /// <summary>One sound for the notes that have just come due, however many there are.</summary>
+        void Announce()
+        {
+            if (notes.Alerts.Exists(n => !heard.Contains(n))) Sounds.Play(cfg.reminderSound);
+            heard.Clear();
+            heard.AddRange(notes.Alerts);
+        }
+
+        void PlaceToasts()
+        {
+            double bottom = Top + WindowHeight - Reserved - 6;
+            // An open board in that corner stays free: the cards come in at the top instead.
+            bool taken = board != null && board.Left + board.ActualWidth > SystemParameters.PrimaryScreenWidth - 420 && board.Top + board.ActualHeight > bottom - 220;
+            toasts.Place(taken ? 14 : bottom, taken);
+        }
+
+        void OpenBoard() { if (board == null) ToggleBoard(); else { board.Activate(); notes.Seen(); } }
 
         void PlaceBoard()
         {
