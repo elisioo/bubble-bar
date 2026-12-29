@@ -116,7 +116,7 @@ namespace BubbleBar
             var words = new StackPanel();
             var title = t.Label(14, t.Text, true); title.Text = n.text; title.TextWrapping = TextWrapping.Wrap; title.TextTrimming = TextTrimming.CharacterEllipsis; title.LineHeight = 20; title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; title.MaxHeight = 42; title.ToolTip = n.text;
             var about = t.Label(13, t.Muted); about.Margin = new Thickness(0, 2, 0, 12);
-            about.Text = (due.Date == now.Date ? "Due at " + When.Clock(due) : "Was due " + When.DayName(due, now, false) + " at " + When.Clock(due)) + "  \u00B7  #" + Kind.Of(n).Name;
+            about.Text = (due.Date == now.Date ? "Due at " + When.Clock(due) : "Was due " + When.DayName(due, now, false) + " at " + When.Clock(due)) + "  \u00B7  " + (n.project != "" ? n.project : "#" + Kind.Of(n).Name); about.TextTrimming = TextTrimming.CharacterEllipsis;
             words.Children.Add(title); words.Children.Add(about);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };

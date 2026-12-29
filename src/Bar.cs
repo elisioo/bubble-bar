@@ -27,6 +27,7 @@ namespace BubbleBar
         readonly Media media = new Media();
         readonly Stats stats = new Stats();
         readonly Notes notes = new Notes();
+        Chat chat;
         readonly DispatcherTimer tick, soon;
         readonly FileSystemWatcher watcher;
         readonly Native.WinEventProc hookProc;   // held so the callback is never garbage collected
@@ -395,12 +396,22 @@ namespace BubbleBar
         int hops;
         DateTime boardClosed;
 
+        /// <summary>A note that has just come due must be on the board when it opens, whichever project was open.</summary>
+        void ShowDue()
+        {
+            if (!notes.Alerts.Exists(n => !notes.InView(n))) return;
+            if (board != null) board.SwitchTo(""); else notes.Project = "";
+        }
+
         void ToggleBoard()
         {
+            if (board == null) ShowDue();
             notes.Seen();
             if (board != null) { board.Close(); return; }
             if ((DateTime.UtcNow - boardClosed).TotalMilliseconds < 250) return;    // this same click has just closed it
-            board = new Board(theme, notes) { Owner = this };
+            if (chat == null) chat = new Chat(notes);
+            chat.Connect = () => OpenSettings("AI");
+            board = new Board(theme, notes, chat) { Owner = this };
             board.Closed += (s, e) =>
             {
                 board = null; boardClosed = DateTime.UtcNow;
@@ -453,7 +464,7 @@ namespace BubbleBar
             toasts.Place(taken ? 14 : bottom, taken);
         }
 
-        void OpenBoard() { if (board == null) ToggleBoard(); else { board.Activate(); notes.Seen(); } }
+        void OpenBoard() { if (board == null) ToggleBoard(); else { ShowDue(); board.Activate(); notes.Seen(); } }
 
         void PlaceBoard()
         {
@@ -499,7 +510,8 @@ namespace BubbleBar
         }
 
         SettingsWindow settings;
-        void OpenSettings()
+        void OpenSettings() { OpenSettings(null); }
+        void OpenSettings(string page)
         {
             if (settings == null)
             {
@@ -507,6 +519,7 @@ namespace BubbleBar
                 settings.Closed += (s, e) => settings = null;
                 settings.Show();
             }
+            if (page != null) settings.Open(page);
             settings.Activate();
         }
 
@@ -514,6 +527,7 @@ namespace BubbleBar
         {
             var m = new ContextMenu();
             Add(m, "Customize bubble bar", OpenSettings);
+            if (cfg.showNotes) Add(m, "Find tasks in a conversation", () => { OpenBoard(); if (board != null) board.OpenChat(); });
             if (cfg.showVerse && verse == null) Add(m, "Read today's verse again", ShowVerse);
             m.Items.Add(new Separator());
             Add(m, "Show Windows taskbar", () => { cfg.hideWindowsTaskbar = !cfg.hideWindowsTaskbar; ApplySettings(); }, !cfg.hideWindowsTaskbar);

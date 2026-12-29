@@ -36,6 +36,12 @@ namespace BubbleBar
         public double spent { get; set; }
         /// <summary>Just came up on the board, which still has to find it a place.</summary>
         public bool unplaced { get; set; }
+        /// <summary>The project it belongs to, or empty. There it hangs in its own place, which is empty until it has found one.</summary>
+        public string project { get; set; } = "";
+        public double? px { get; set; }
+        public double? py { get; set; }
+        /// <summary>It will look for a new place wherever it is shown next.</summary>
+        public void Lift() { unplaced = true; px = py = null; }
 
         [ScriptIgnore] public DateTime? DueAt
         {
@@ -50,6 +56,7 @@ namespace BubbleBar
     {
         public string text { get; set; }
         public string day { get; set; }
+        public string project { get; set; } = "";
     }
 
     /// <summary>One area of work. Typing any of its words after a # picks it.</summary>
@@ -88,9 +95,16 @@ namespace BubbleBar
         public class Saved
         {
             public bool keepOpen { get; set; }
+            public bool addWithoutAsking { get; set; }
             /// <summary>Where the user dragged the board to. Empty while it hangs above the bar.</summary>
             public double? boardX { get; set; }
             public double? boardY { get; set; }
+            /// <summary>How large the user made the part with the notes. Empty means the usual size.</summary>
+            public double? boardWide { get; set; }
+            public double? boardHigh { get; set; }
+            /// <summary>The projects in the order they were made, and the one the board shows. Empty means all notes.</summary>
+            public List<string> projects { get; set; } = new List<string>();
+            public string project { get; set; } = "";
             public List<Note> notes { get; set; } = new List<Note>();
             public List<Shipped> history { get; set; } = new List<Shipped>();
         }
@@ -103,11 +117,19 @@ namespace BubbleBar
         /// <summary>In the order they overlap: the last one is on top.</summary>
         public List<Note> All { get { return data.notes; } }
         public bool KeepOpen { get { return data.keepOpen; } set { data.keepOpen = value; Save(); } }
+        /// <summary>Tasks found in a conversation go on the board at once, if they are clearly the user's.</summary>
+        public bool AddWithoutAsking { get { return data.addWithoutAsking; } set { data.addWithoutAsking = value; Save(); } }
         /// <summary>The board's own place on the screen, or null when it belongs above the bar.</summary>
         public Point? BoardSpot
         {
             get { return data.boardX == null || data.boardY == null ? (Point?)null : new Point(data.boardX.Value, data.boardY.Value); }
             set { data.boardX = value == null ? (double?)null : value.Value.X; data.boardY = value == null ? (double?)null : value.Value.Y; Save(); }
+        }
+        /// <summary>The size the user gave the part with the notes, or null for the usual one. It may be more than the screen has room for.</summary>
+        public Size? BoardSize
+        {
+            get { return !(data.boardWide > 0) || !(data.boardHigh > 0) ? (Size?)null : new Size(data.boardWide.Value, data.boardHigh.Value); }
+            set { data.boardWide = value == null ? (double?)null : value.Value.Width; data.boardHigh = value == null ? (double?)null : value.Value.Height; Save(); }
         }
         public int DoneCount { get { return All.Count(n => n.Done); } }
         /// <summary>Planned for a later day, so not on today's board yet.</summary>
@@ -119,6 +141,8 @@ namespace BubbleBar
         public readonly List<Note> Alerts = new List<Note>();
         /// <summary>False when the last change could not be written to disk.</summary>
         public bool IsSaved { get; private set; } = true;
+        /// <summary>False when a project's folder could not be brought up to date. The notes themselves are safe in notes.json.</summary>
+        public bool FoldersSaved { get; private set; } = true;
         public event Action Changed;
 
         public Notes() { Load(); NewDay(); }
@@ -147,6 +171,14 @@ namespace BubbleBar
             found.notes.RemoveAll(n => n == null || string.IsNullOrWhiteSpace(n.text));
             found.notes.AddRange(meanwhile);
             if (found.history == null) found.history = new List<Shipped>();
+            found.history.RemoveAll(h => h == null);
+            // The file may have been changed by hand: every project once, and no note in one that isn't there.
+            var names = (found.projects ?? new List<string>()).Concat(found.notes.Select(n => n.project)).Select(Projects.Clean).Where(p => Projects.FolderName(p) != "").ToList();
+            found.projects = names.Where((p, i) => names.FindIndex(q => Projects.Same(p, q)) == i).ToList();
+            Func<string, string> known = p => found.projects.Find(q => Projects.Same(p, q)) ?? "";
+            foreach (var n in found.notes) n.project = known(n.project);
+            foreach (var h in found.history) h.project = known(h.project);
+            found.project = known(found.project);
             data = found;
         }
 
@@ -164,6 +196,11 @@ namespace BubbleBar
             }
             catch (IOException) { IsSaved = false; }
             catch (UnauthorizedAccessException) { IsSaved = false; }
+            FoldersSaved = true;
+            foreach (var p in data.projects)
+                try { Projects.Write(p, All.Where(n => n.project == p), data.history.Where(h => h.project == p)); }
+                catch (IOException) { FoldersSaved = false; }
+                catch (UnauthorizedAccessException) { FoldersSaved = false; }
             Alerts.RemoveAll(n => n.Done || !All.Contains(n) || !(n.DueAt <= DateTime.Now));
             if (Changed != null) Changed();
         }
@@ -178,7 +215,7 @@ namespace BubbleBar
             foreach (var n in All.Where(n => n.Done && n.shipped != today).ToList()) { All.Remove(n); Remember(n); changed = true; }
             foreach (var n in All.Where(n => !string.IsNullOrEmpty(n.from) && !IsLater(n))) { BringUp(n); changed = true; }
             var old = Key(DateTime.Now.AddDays(-14));
-            if (data.history.RemoveAll(h => h == null || string.CompareOrdinal(h.day, old) < 0) > 0) changed = true;
+            if (data.history.RemoveAll(h => h.project == "" && string.CompareOrdinal(h.day, old) < 0) > 0) changed = true;
             if (changed) Save();
             return true;
         }
@@ -187,13 +224,13 @@ namespace BubbleBar
         public static void BringUp(Note n)
         {
             if (string.IsNullOrEmpty(n.from)) return;
-            n.from = ""; n.created = Today; n.unplaced = true;
+            n.from = ""; n.created = Today; n.Lift();
         }
 
         public static void PutOff(Note n, DateTime now)
         {
             var day = now.Date.AddDays(1);
-            n.from = Key(day); n.now = false; n.unplaced = true;
+            n.from = Key(day); n.now = false; n.Lift();
             if (n.DueAt < day) { n.DueAt = day + n.DueAt.Value.TimeOfDay; n.reminded = false; }
         }
 
@@ -232,27 +269,97 @@ namespace BubbleBar
         public void Dismiss(Note n) { if (Alerts.Remove(n) && Changed != null) Changed(); }
         public void Seen() { if (Alerts.Count == 0) return; Alerts.Clear(); if (Changed != null) Changed(); }
 
+        // ---- projects ---------------------------------------------------------------------------
+
+        public IList<string> ProjectNames { get { return data.projects.AsReadOnly(); } }
+        /// <summary>The project the board shows, or empty for all notes. New notes go into it.</summary>
+        public string Project { get { return data.project; } set { if (data.project == value) return; data.project = value; Save(); } }
+        public bool InView(Note n) { return data.project == "" || n.project == data.project; }
+
+        /// <summary>What is wrong with a new name, or null when it can be used.</summary>
+        string Wrong(string name, string except)
+        {
+            if (Projects.FolderName(name) == "") return "Use letters or numbers in the name.";
+            return data.projects.Exists(p => p != except && Projects.Same(p, name)) ? "You already have a project with that name." : null;
+        }
+
+        /// <summary>Makes a project with its folder, and shows it. Gives back what went wrong, or null.</summary>
+        public string AddProject(string name)
+        {
+            name = Projects.Clean(name);
+            var wrong = Wrong(name, null);
+            if (wrong != null) return wrong;
+            try { Projects.KeepOld(name); }
+            catch (IOException) { return "Its folder is in use. Close it and try again."; }
+            catch (UnauthorizedAccessException) { return "Windows doesn't allow that folder."; }
+            data.projects.Add(name); data.project = name;
+            Save();
+            return null;
+        }
+
+        public string RenameProject(string from, string to)
+        {
+            to = Projects.Clean(to);
+            if (to == from) return null;
+            var wrong = Wrong(to, from);
+            if (wrong != null) return wrong;
+            if (!Projects.Same(from, to) && Directory.Exists(Projects.FolderOf(to))) return "There's already a folder with that name.";
+            try { Projects.Move(from, to); }
+            catch (IOException) { return "Its folder is in use. Close it and try again."; }
+            catch (UnauthorizedAccessException) { return "Its folder is in use. Close it and try again."; }
+            data.projects[data.projects.IndexOf(from)] = to;
+            foreach (var n in All.Where(n => n.project == from)) n.project = to;
+            foreach (var h in data.history.Where(h => h.project == from)) h.project = to;
+            if (data.project == from) data.project = to;
+            Save();
+            return null;
+        }
+
+        /// <summary>Takes a project off the list. Its notes stay under all notes, and its folder stays on the disk. The result undoes it.</summary>
+        public Action RemoveProject(string name)
+        {
+            int at = data.projects.IndexOf(name);
+            var its = All.Where(n => n.project == name).ToList(); var old = data.history.Where(h => h.project == name).ToList();
+            bool open = data.project == name;
+            data.projects.RemoveAt(at);
+            foreach (var n in its) n.project = "";
+            foreach (var h in old) h.project = "";
+            if (open) data.project = "";
+            Save();
+            return () =>
+            {
+                if (data.projects.Exists(p => Projects.Same(p, name))) return;
+                data.projects.Insert(Math.Min(at, data.projects.Count), name);
+                foreach (var n in its) if (n.project == "") n.project = name;
+                foreach (var h in old) h.project = name;
+                if (open) data.project = name;
+                Save();
+            };
+        }
+
         // ---- standup ----------------------------------------------------------------------------
 
-        public Shipped Remember(Note n) { var h = new Shipped { text = n.text, day = n.shipped }; data.history.Add(h); return h; }
+        public Shipped Remember(Note n) { var h = new Shipped { text = n.text, day = n.shipped, project = n.project }; data.history.Add(h); return h; }
         public void Forget(Shipped h) { data.history.Remove(h); }
 
-        /// <summary>What was finished on the last working day, what is finished today and what is next. Null when there is nothing to tell.</summary>
+        /// <summary>What was finished on the last working day, what is finished today and what is next, for the project on the board. Null when there is nothing to tell.</summary>
         public string Standup()
         {
             var now = DateTime.Now; var today = Today;
             var parts = new List<string>();
             Action<string, IEnumerable<string>> add = (head, lines) => { var l = lines.ToList(); if (l.Count > 0) parts.Add(head + "\r\n" + string.Join("\r\n", l.Select(x => "\u2022 " + x))); };
 
-            var last = data.history.Where(h => string.CompareOrdinal(h.day, today) < 0).Select(h => h.day).OrderBy(d => d, StringComparer.Ordinal).LastOrDefault();
+            var old = Key(now.AddDays(-14));
+            var history = data.history.Where(h => (data.project == "" || h.project == data.project) && string.CompareOrdinal(h.day, old) >= 0).ToList();
+            var last = history.Where(h => string.CompareOrdinal(h.day, today) < 0).Select(h => h.day).OrderBy(d => d, StringComparer.Ordinal).LastOrDefault();
             DateTime day;
             if (last != null && DateTime.TryParseExact(last, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
             {
                 int ago = (now.Date - day).Days;
-                add((ago == 1 ? "Yesterday" : ago < 7 ? "On " + day.ToString("dddd") : "On " + day.ToString("d MMMM")) + " I shipped:", data.history.Where(h => h.day == last).Select(h => h.text));
+                add((ago == 1 ? "Yesterday" : ago < 7 ? "On " + day.ToString("dddd") : "On " + day.ToString("d MMMM")) + " I shipped:", history.Where(h => h.day == last).Select(h => h.text));
             }
-            add("Already shipped today:", data.history.Where(h => h.day == today).Select(h => h.text).Concat(All.Where(n => n.Done).Select(n => n.text)));
-            add("Today I'm on:", All.Where(n => !n.Done && !IsLater(n)).OrderBy(n => !n.now).ThenBy(n => n.DueAt ?? DateTime.MaxValue).Select(n => n.text));
+            add("Already shipped today:", history.Where(h => h.day == today).Select(h => h.text).Concat(All.Where(n => n.Done && InView(n)).Select(n => n.text)));
+            add("Today I'm on:", All.Where(n => InView(n) && !n.Done && !IsLater(n)).OrderBy(n => !n.now).ThenBy(n => n.DueAt ?? DateTime.MaxValue).Select(n => n.text));
             return parts.Count == 0 ? null : string.Join("\r\n\r\n", parts);
         }
 

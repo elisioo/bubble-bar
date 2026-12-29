@@ -114,6 +114,9 @@ namespace BubbleBar
             };
         }
 
+        /// <summary>Goes to a page, as if its tab was clicked.</summary>
+        public void Open(string name) { foreach (var t in tabs.Children.OfType<RadioButton>()) if ((string)t.Tag == name) t.IsChecked = true; }
+
         void ShowPage(string name)
         {
             page = name;
@@ -488,7 +491,7 @@ namespace BubbleBar
             p.Children.Add(about);
 
             p.Children.Add(Label("What it does", 13.5, text, true));
-            p.Children.Add(Paragraph("Right-click a note to break it into steps. Click the light bulb on the board to ask what to do first."));
+            p.Children.Add(Paragraph("Right-click a note to break it into steps. Click the light bulb on the board to ask what to do first, or open the chat next to it and paste a conversation to find your tasks in it."));
             p.Children.Add(Label("What leaves this PC", 13.5, text, true));
             var leaves = Paragraph(""); leaves.Margin = new Thickness(0, 4, 0, 0); p.Children.Add(leaves);
 
@@ -514,7 +517,7 @@ namespace BubbleBar
                            : now == "Groq" ? "Groq is connected, with your own key." : now + " is connected. It uses the account you're signed in to there, and counts toward its limits.";
                 state.Foreground = aiFine ? muted : Theme.Solid(Color.FromRgb(0xFF, 0xC0, 0x5C));
                 leaves.Text = (now == null ? "Nothing while none is connected. Once one is, and only when you ask, it gets" : "Only when you ask, and only to " + now + ":") +
-                    " the text and tag of the note you break down, or today's open notes with their tags, dates and due times, plus what you wrote above." +
+                    " the text and tag of the note you break down, today's open notes with their tags, dates and due times, or the conversation you paste with the text of your open notes, plus what you wrote above." +
                     (now == "Antigravity" ? " Antigravity keeps each question in its history, and Google may use it to improve its products unless you turn that off there."
                     : now == null || now == "Groq" ? "" : " What happens to it there depends on your privacy settings in " + now + ".");
             };
