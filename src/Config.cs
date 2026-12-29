@@ -37,6 +37,8 @@ namespace BubbleBar
         public bool showMedia { get; set; } = true;
         public bool showNetwork { get; set; } = true;
         public bool showMemory { get; set; } = true;
+        /// <summary>Today's board. The notes themselves are in notes.json.</summary>
+        public bool showNotes { get; set; } = true;
         public bool showVerse { get; set; } = true;
         /// <summary>The day the verse card was last closed; it stays away until the date changes.</summary>
         public string verseClosed { get; set; } = "";

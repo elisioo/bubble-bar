@@ -47,7 +47,7 @@ namespace BubbleBar
         {
             bar = owner;
             Title = "Customize bubble bar";
-            Width = 560; Height = 650;
+            Width = 560; Height = 700;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent; ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
@@ -258,6 +258,7 @@ namespace BubbleBar
             p.Children.Add(Toggle("Music", "Shows up when something is playing", C.showMedia, v => C.showMedia = v));
             p.Children.Add(Toggle("Network speed", "Live download and upload", C.showNetwork, v => C.showNetwork = v));
             p.Children.Add(Toggle("Memory", "How much RAM is in use", C.showMemory, v => C.showMemory = v));
+            p.Children.Add(Toggle("Today's board", "Sticky notes for the day's tasks", C.showNotes, v => C.showNotes = v));
             p.Children.Add(Toggle("Verse of the day", "A Bible verse each day, shown until you close it", C.showVerse, v => C.showVerse = v));
             p.Children.Add(new Border { Height = 12 });
             p.Children.Add(Toggle("24-hour clock", null, C.clock24h, v => C.clock24h = v));

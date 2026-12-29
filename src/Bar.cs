@@ -26,6 +26,7 @@ namespace BubbleBar
         readonly Audio audio = new Audio();
         readonly Media media = new Media();
         readonly Stats stats = new Stats();
+        readonly Notes notes = new Notes();
         readonly DispatcherTimer tick, soon;
         readonly FileSystemWatcher watcher;
         readonly Native.WinEventProc hookProc;   // held so the callback is never garbage collected
@@ -33,7 +34,7 @@ namespace BubbleBar
 
         Config cfg;
         Theme theme;
-        Dock dock; StatusBubble status; MediaBubble mediaBubble; NetworkBubble network; MemoryBubble memory;
+        Dock dock; StatusBubble status; MediaBubble mediaBubble; NetworkBubble network; MemoryBubble memory; NotesBubble notesBubble;
         Backdrop water;
         FloatingVerse verse;
         StatsSample lastSample;
@@ -57,6 +58,7 @@ namespace BubbleBar
             Place();
             savedText = ReadConfigText();
             audio.Reconnect();
+            notes.Changed += () => { if (notesBubble != null) notesBubble.Update(); };
             Build();
 
             hookProc = (hook, ev, h, obj, child, thread, time) => RefreshSoon();
@@ -78,7 +80,7 @@ namespace BubbleBar
         {
             if (mediaBubble != null) mediaBubble.Dispose();
             if (water != null) { water.Dispose(); water = null; }
-            status = null; mediaBubble = null; network = null; memory = null;
+            status = null; mediaBubble = null; network = null; memory = null; notesBubble = null;
 
             var t = theme = new Theme(cfg);
             Resources = t.MenuStyles();
@@ -88,6 +90,7 @@ namespace BubbleBar
             row.Children.Add((dock = new Dock(t, cfg, this, lastSample == null)).Root);
             if (cfg.showNetwork) row.Children.Add((network = new NetworkBubble(t)).Root);
             if (cfg.showMemory) row.Children.Add((memory = new MemoryBubble(t)).Root);
+            if (cfg.showNotes) row.Children.Add((notesBubble = new NotesBubble(t, notes, ToggleBoard)).Root);
 
             row.LayoutTransform = new ScaleTransform(Zoom, Zoom);
             // Shrinks the whole bar when many apps are open, instead of running off the screen.
@@ -113,6 +116,7 @@ namespace BubbleBar
             foreach (var e in new[] { status == null ? null : status.Root, mediaBubble == null ? null : mediaBubble.Root,
                                       network == null ? null : network.Root, memory == null ? null : memory.Root })
                 if (e != null) yield return new Blob { El = e };
+            if (notesBubble != null) yield return new Blob { El = notesBubble.Root, Open = notesBubble.Flip };
             foreach (var b in dock.Blobs()) yield return b;
         }
 
@@ -182,6 +186,7 @@ namespace BubbleBar
             ApplyAutostart();
             RefreshWindows();
             UpdateVerse(true);
+            if (board != null) { if (cfg.showNotes) { board.Restyle(theme); PlaceBoard(); } else board.Close(); }
         }
 
         public Config Config { get { return cfg; } }
@@ -226,7 +231,7 @@ namespace BubbleBar
         {
             if (msg == (int)taskbarCreated) { appbar = false; ApplyTaskbar(); }                 // Explorer restarted
             else if (msg == Native.WM_POWERBROADCAST || msg == Native.WM_WTSSESSION_CHANGE) OnPowerMessage(msg, w.ToInt32(), l);
-            else if (msg == Native.WM_DISPLAYCHANGE) Dispatcher.BeginInvoke(new Action(() => { Place(); ReserveSpace(); }), DispatcherPriority.Background);
+            else if (msg == Native.WM_DISPLAYCHANGE) Dispatcher.BeginInvoke(new Action(() => { Place(); ReserveSpace(); PlaceBoard(); }), DispatcherPriority.Background);
             else if (msg == (int)appbarMsg && w.ToInt32() == Native.ABN_POSCHANGED) ReserveSpace();
             return IntPtr.Zero;
         }
@@ -293,6 +298,11 @@ namespace BubbleBar
             if (status != null) { status.UpdateClock(); status.UpdateVolume(); }
             if (cfg.showMedia) { var _ = media.Poll(); if (media.Playing && !calm && water != null) water.Wake(); }
             UpdateVerse(false);
+            if (notes.NewDay())
+            {
+                if (notesBubble != null) notesBubble.Update();
+                if (board != null) board.Restyle(theme);
+            }
             RefreshWindows();
             // Explorer sometimes shows its taskbar again by itself.
             if (cfg.hideWindowsTaskbar && !TrayPopup.Busy) { WindowsTaskbar.Hide(); if (!appbar) ReserveSpace(); }
@@ -329,6 +339,7 @@ namespace BubbleBar
                 fullscreen = full;
                 Visibility = full ? Visibility.Hidden : Visibility.Visible;
                 if (verse != null) verse.Visibility = Visibility;
+                if (board != null) board.Visibility = Visibility;
                 UpdatePace();
             }
             if (!full) Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
@@ -362,6 +373,34 @@ namespace BubbleBar
         }
 
         void CloseVerse() { if (verse == null) return; var v = verse; verse = null; v.Close(); }
+
+        // ---- today's board ----------------------------------------------------------
+
+        Board board;
+        DateTime boardClosed;
+
+        void ToggleBoard()
+        {
+            if (board != null) { board.Close(); return; }
+            if ((DateTime.UtcNow - boardClosed).TotalMilliseconds < 250) return;    // this same click has just closed it
+            board = new Board(theme, notes) { Owner = this };
+            board.Closed += (s, e) =>
+            {
+                board = null; boardClosed = DateTime.UtcNow;
+                Dispatcher.BeginInvoke(new Action(GiveFocusBack), DispatcherPriority.Background);
+            };
+            PlaceBoard();
+            board.Show();
+            board.Activate();
+        }
+
+        void PlaceBoard()
+        {
+            if (board == null || notesBubble == null) return;
+            UpdateLayout();
+            var middle = notesBubble.Root.TransformToAncestor(this).Transform(new Point(notesBubble.Root.ActualWidth / 2, 0)).X;
+            board.Place(Left + middle, Top + WindowHeight - Reserved - 6);
+        }
 
         // ---- menus ----------------------------------------------------------------
 

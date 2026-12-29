@@ -30,6 +30,7 @@
 
 - **Your apps as bubbles.** Pinned and open apps sit together, and a small mark shows which ones are open and which one you're using.
 - **A bar that feels alive.** It ripples when you hover over, open or switch apps, and moves with your music.
+- **A board for today's tasks.** Pin sticky notes, drag them around, and stamp them "shipped" when they're done.
 - **A verse every day.** Large text floats in the middle of your screen until you click **Amen**.
 - **Everything at a glance.** Clock, battery, Wi-Fi, volume, network speed, memory, and whether your mic or camera is in use.
 - **Music controls.** The current song appears while it plays. Hover over it to pause or skip.
@@ -72,6 +73,21 @@ It builds `app\BubbleBar.exe` and opens it. The build downloads nothing, and you
 2. Open **Apps** and add your favorites.
 3. Turn on **Start with Windows** under **Bubbles**, so the bar opens when you sign in.
 
+## Today's board
+
+Click the sticky note on the bar to open a pinboard for the day's work. The note on the bar fills up as you finish things.
+
+<p align="center"><img src="docs/images/board.png" alt="Today's board: colored sticky notes on a dotted pinboard, two of them stamped shipped" width="900"></p>
+
+- Type a task and press **Enter** to pin it. Pick its color below the notes, or type the area: `#frontend`, `#backend`, `#database`, `#devops`, `#bug` or `#todo`. Short forms like `#ui`, `#api`, `#db` and `#ops` work too.
+- Click the circle to ship a note. Drag notes anywhere, double-click to edit, and right-click for more.
+- Unfinished notes stay until they're done, and show since when. Shipped notes come down the next day.
+- Drag the board by its top or any empty spot to move it. It opens there next time. Double-click its top to put it back above the bar.
+- The board closes when you click elsewhere. Click its pin to keep it open while you work.
+- To turn it off, open the settings, then **Bubbles**, then **Today's board**. Your notes are kept.
+
+With the keyboard: **Tab** moves between notes, **Space** ships one, **Enter** edits it, **Delete** takes it down and **Esc** closes the board.
+
 ## Verse of the day
 
 A new verse floats in the center of your screen each day, chosen to help you stay close to God and keep moving forward.
@@ -107,6 +123,7 @@ Start from one of six looks, or pick your own colors, size and transparency.
 | Wi-Fi, volume, battery | Scroll | Changes the volume |
 | Wi-Fi, volume, battery | Middle-click | Mutes or unmutes |
 | Clock | Click | Opens the calendar and notifications |
+| Sticky note | Click | Opens or closes today's board |
 | Network speed | Click | Opens network settings |
 | Memory | Click | Opens Task Manager |
 | Empty part of the bar | Right-click | Opens settings and more |
@@ -146,7 +163,7 @@ On battery, the bar stays still while music plays, which brought Droplets down f
 <summary><b>Does it collect anything about me?</b></summary>
 <br>
 
-No. Bubble Bar doesn't send anything over the internet. Your settings stay in `app\config.json` on your PC, and that file is left out of the repository.
+No. Bubble Bar doesn't send anything over the internet. Your settings stay in `app\config.json` and your notes in `app\notes.json` on your PC. Both are left out of the repository.
 </details>
 
 <details>
@@ -168,6 +185,8 @@ It's plain C# and WPF on the .NET Framework 4.8 that comes with Windows, with no
 | [`Water.cs`](src/Water.cs) | The Droplets and Waterline drawing and motion |
 | [`Dock.cs`](src/Dock.cs) | The Start button and your apps |
 | [`Bubbles.cs`](src/Bubbles.cs) | Status, music, network and memory |
+| [`Notes.cs`](src/Notes.cs) | The notes themselves, saving them, and their bubble |
+| [`Board.cs`](src/Board.cs) | Today's board |
 | [`Verse.cs`](src/Verse.cs) | The verse of the day |
 | [`SettingsWindow.cs`](src/SettingsWindow.cs) | The settings window |
 | [`Startup.cs`](src/Startup.cs) | Opening at sign-in |
