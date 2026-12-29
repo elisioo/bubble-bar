@@ -1,3 +1,4 @@
 # Built by build.ps1. app/ also holds your personal config.json, so it stays on your PC.
 app/
 obj/
+.env
