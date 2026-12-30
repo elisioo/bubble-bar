@@ -2,7 +2,7 @@
   <img src="docs/images/hero.png" alt="Bubble Bar at the bottom of the screen, with the verse of the day floating above a mountain lake at sunrise" width="900">
 </p>
 
-<h1 align="center">Bubble Bar.</h1>
+<h1 align="center">Bubble Bar. - eli</h1>
 
 <p align="center">
   A floating taskbar for Windows 11 that moves like water,<br>
